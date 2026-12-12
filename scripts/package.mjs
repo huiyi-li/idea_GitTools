@@ -1,4 +1,4 @@
-import { access, readFile } from 'node:fs/promises';
+import { access, readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,10 +30,13 @@ function run(command, args, options = {}) {
 
 async function resolveSigningEnv(baseEnv) {
   const env = { ...baseEnv };
-  if (env.CARGO_PACKAGER_SIGN_PRIVATE_KEY) return env;
   if (env.TAURI_SIGNING_PRIVATE_KEY) {
-    env.CARGO_PACKAGER_SIGN_PRIVATE_KEY = env.TAURI_SIGNING_PRIVATE_KEY;
-    env.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD ??= env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '';
+    env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ??= '';
+    return env;
+  }
+  if (env.CARGO_PACKAGER_SIGN_PRIVATE_KEY) {
+    env.TAURI_SIGNING_PRIVATE_KEY = env.CARGO_PACKAGER_SIGN_PRIVATE_KEY;
+    env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ??= env.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD ?? '';
     return env;
   }
   try {
@@ -44,8 +47,8 @@ async function resolveSigningEnv(baseEnv) {
     if (publicKey !== config.plugins?.updater?.pubkey) {
       throw new Error('本地签名公钥与应用配置不匹配');
     }
-    env.CARGO_PACKAGER_SIGN_PRIVATE_KEY = privateKey;
-    env.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD ??= env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '';
+    env.TAURI_SIGNING_PRIVATE_KEY = privateKey;
+    env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ??= '';
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error;
     console.log('未检测到更新签名密钥，将以无签名模式打包 MSI 与 EXE 安装包。');
@@ -97,7 +100,26 @@ try {
     ...(hasFormatsArg ? [] : ['--formats', 'wix,nsis']),
     ...extraArgs,
   ];
-  await run('cargo', packagerArgs, { cwd: tauriDir, env });
+  const packagerEnv = { ...env };
+  delete packagerEnv.CARGO_PACKAGER_SIGN_PRIVATE_KEY;
+  delete packagerEnv.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD;
+  await run('cargo', packagerArgs, { cwd: tauriDir, env: packagerEnv });
+
+  if (env.TAURI_SIGNING_PRIVATE_KEY) {
+    const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    const entries = await readdir(outDir);
+    const signTargets = entries.filter(
+      (name) => name.toLowerCase().endsWith('-setup.exe') || name.toLowerCase().endsWith('.msi'),
+    );
+    if (!signTargets.length) {
+      throw new Error(`未在 ${outDir} 找到待签名的安装包`);
+    }
+    console.log('4/4 使用 Tauri Signer 生成更新签名...');
+    for (const fileName of signTargets) {
+      const artifactPath = join(outDir, fileName);
+      await run('npx', ['tauri', 'signer', 'sign', '--app-version', pkg.version, `"${artifactPath}"`], { env });
+    }
+  }
 } catch (error) {
   console.error(`打包失败：${error.message}`);
   process.exitCode = 1;
