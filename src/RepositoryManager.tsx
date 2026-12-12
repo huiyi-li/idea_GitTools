@@ -429,18 +429,20 @@ export function RepositoryManager({
             />
           </label>
           <label>
-            标签说明
+            标签说明（留空创建轻量标签）
             <textarea
+              placeholder="可选：填写说明将创建附注标签，留空则创建轻量标签"
               value={message}
               disabled={busy}
               onInput={(event) => setMessage(event.currentTarget.value)}
             />
           </label>
           <button
-            disabled={busy || !name || !revision || !message.trim()}
+            class="primary"
+            disabled={busy || !name.trim() || !revision.trim()}
             onClick={() => refAction('tag-create')}
           >
-            创建附注标签
+            {message.trim() ? '创建附注标签' : '创建轻量标签'}
           </button>
           <label>
             推送远程

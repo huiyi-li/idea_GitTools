@@ -6,6 +6,7 @@ export type ThemeMode = 'dark' | 'light' | 'system';
 export type DensityMode = 'comfortable' | 'compact';
 export type UpdateStrategy = 'ff-only' | 'rebase' | 'merge';
 export type UpdateAutoClean = 'shelf' | 'stash' | 'none';
+export type DiffViewMode = 'split' | 'unified';
 
 export interface AppSettings {
   locale: LocaleType;
@@ -16,6 +17,8 @@ export interface AppSettings {
   minimap: boolean;
   inlineBlame: boolean;
   diffSyncScroll: boolean;
+  diffIgnoreWhitespace: boolean;
+  diffViewMode: DiffViewMode;
   wordDiffHighlights: boolean;
   externalEditorCommand: string;
   updateStrategy: UpdateStrategy;
@@ -40,6 +43,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   minimap: false,
   inlineBlame: false,
   diffSyncScroll: true,
+  diffIgnoreWhitespace: false,
+  diffViewMode: 'split',
   wordDiffHighlights: true,
   externalEditorCommand: '',
   updateStrategy: 'ff-only',
@@ -62,6 +67,8 @@ const STORAGE_KEYS: Record<SettingKey, string> = {
   minimap: 'editor.minimap.enabled',
   inlineBlame: 'diff.inlineBlame',
   diffSyncScroll: 'diff.syncScroll',
+  diffIgnoreWhitespace: 'diff.ignoreWhitespace',
+  diffViewMode: 'diff.viewMode',
   wordDiffHighlights: 'diff.wordHighlights',
   externalEditorCommand: 'editor.externalCommand',
   updateStrategy: 'workflow.updateStrategy',
@@ -113,6 +120,8 @@ function parseStored<K extends SettingKey>(key: K, raw: string | null): AppSetti
           ? n
           : DEFAULT_SETTINGS.workspaceScanDepth) as AppSettings[K];
       }
+      case 'diffViewMode':
+        return (parsed === 'unified' ? 'unified' : 'split') as AppSettings[K];
       case 'updateStrategy':
         return (parsed === 'ff-only' || parsed === 'rebase' || parsed === 'merge'
           ? parsed
@@ -154,6 +163,8 @@ export function getAllSettings(): AppSettings {
     minimap: getSetting('minimap'),
     inlineBlame: getSetting('inlineBlame'),
     diffSyncScroll: getSetting('diffSyncScroll'),
+    diffIgnoreWhitespace: getSetting('diffIgnoreWhitespace'),
+    diffViewMode: getSetting('diffViewMode'),
     wordDiffHighlights: getSetting('wordDiffHighlights'),
     externalEditorCommand: getSetting('externalEditorCommand'),
     updateStrategy: getSetting('updateStrategy'),

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Compartment, EditorState, Text, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, keymap, lineNumbers } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
@@ -52,6 +52,81 @@ function buildBlameDecorations(doc: Text, lines: BlameLine[]) {
     }),
     true,
   );
+}
+
+function normalizeWhitespaceLine(line: string): string {
+  return line.replace(/[ \t]+/g, ' ').trim();
+}
+
+interface UnifiedRow {
+  kind: 'context' | 'delete' | 'insert';
+  oldLine?: number;
+  newLine?: number;
+  text: string;
+  changeIndex?: number;
+}
+
+function buildUnifiedRows(
+  beforeLines: string[],
+  afterLines: string[],
+  changes: PreparedDiff['changes'],
+): UnifiedRow[] {
+  const rows: UnifiedRow[] = [];
+  let line0 = 0;
+  let line1 = 0;
+  for (let idx = 0; idx < changes.length; idx++) {
+    const change = changes[idx];
+    while (line0 < change.line0 && line1 < change.line1) {
+      rows.push({
+        kind: 'context',
+        oldLine: line0 + 1,
+        newLine: line1 + 1,
+        text: afterLines[line1] ?? beforeLines[line0] ?? '',
+      });
+      line0++;
+      line1++;
+    }
+    let marked = false;
+    for (let i = 0; i < change.deleted; i++) {
+      rows.push({
+        kind: 'delete',
+        oldLine: change.line0 + i + 1,
+        text: beforeLines[change.line0 + i] ?? '',
+        changeIndex: !marked ? idx : undefined,
+      });
+      marked = true;
+    }
+    for (let i = 0; i < change.inserted; i++) {
+      rows.push({
+        kind: 'insert',
+        newLine: change.line1 + i + 1,
+        text: afterLines[change.line1 + i] ?? '',
+        changeIndex: !marked ? idx : undefined,
+      });
+      marked = true;
+    }
+    line0 = change.line0 + change.deleted;
+    line1 = change.line1 + change.inserted;
+  }
+  while (line0 < beforeLines.length && line1 < afterLines.length) {
+    rows.push({
+      kind: 'context',
+      oldLine: line0 + 1,
+      newLine: line1 + 1,
+      text: afterLines[line1] ?? beforeLines[line0] ?? '',
+    });
+    line0++;
+    line1++;
+  }
+  while (line0 < beforeLines.length) {
+    rows.push({ kind: 'delete', oldLine: line0 + 1, text: beforeLines[line0] ?? '' });
+    line0++;
+  }
+  while (line1 < afterLines.length) {
+    rows.push({ kind: 'insert', newLine: line1 + 1, text: afterLines[line1] ?? '' });
+    line1++;
+  }
+  return rows;
 }
 
 function buildRanges(
@@ -109,7 +184,10 @@ export function DiffEditors({
   selection.current = onLineSelect;
   const left = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLDivElement>(null);
+  const unifiedRef = useRef<HTMLDivElement>(null);
   const [sync, setSync] = useSetting('diffSyncScroll');
+  const [ignoreWhitespace, setIgnoreWhitespace] = useSetting('diffIgnoreWhitespace');
+  const [viewMode, setViewMode] = useSetting('diffViewMode');
   const [minimap, setMinimap] = useMinimapPreference();
   const [editing, setEditing] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -122,9 +200,37 @@ export function DiffEditors({
     pos: 0,
   });
   const [jumpLineInput, setJumpLineInput] = useState('1');
+  const beforeLinesMemo = useMemo(() => data.before.split('\n'), [data.before]);
+  const afterLinesMemo = useMemo(() => data.after.split('\n'), [data.after]);
+  const effectiveChanges = useMemo(() => {
+    if (!ignoreWhitespace) return data.changes;
+    if (data.large) {
+      return data.changes.filter((change) => {
+        const beforeNorm = beforeLinesMemo
+          .slice(change.line0, change.line0 + change.deleted)
+          .map(normalizeWhitespaceLine)
+          .join('\n');
+        const afterNorm = afterLinesMemo
+          .slice(change.line1, change.line1 + change.inserted)
+          .map(normalizeWhitespaceLine)
+          .join('\n');
+        return beforeNorm !== afterNorm;
+      });
+    }
+    return buildChanges(
+      beforeLinesMemo.map(normalizeWhitespaceLine),
+      afterLinesMemo.map(normalizeWhitespaceLine),
+    );
+  }, [data.changes, data.large, beforeLinesMemo, afterLinesMemo, ignoreWhitespace]);
+  const unifiedRows = useMemo(
+    () => (viewMode === 'unified' ? buildUnifiedRows(beforeLinesMemo, afterLinesMemo, effectiveChanges) : []),
+    [viewMode, beforeLinesMemo, afterLinesMemo, effectiveChanges],
+  );
   const [currentChange, setCurrentChange] = useState(0);
-  const [changeCount, setChangeCount] = useState(data.changes.length);
-  const liveChanges = useRef(data.changes);
+  const [changeCount, setChangeCount] = useState(effectiveChanges.length);
+  const liveChanges = useRef(effectiveChanges);
+  const ignoreWhitespaceRef = useRef(ignoreWhitespace);
+  ignoreWhitespaceRef.current = ignoreWhitespace;
   const changeIndexRef = useRef(0);
   const draftRef = useRef(data.after);
   const dirtyRef = useRef(false);
@@ -176,10 +282,18 @@ export function DiffEditors({
 
   function navigateChange(direction: -1 | 1) {
     const list = liveChanges.current;
-    if (!list.length || views.current.length < 2) return;
+    if (!list.length) return;
     const next = (changeIndexRef.current + direction + list.length) % list.length;
     changeIndexRef.current = next;
     setCurrentChange(next);
+    if (viewMode === 'unified') {
+      const targetEl = unifiedRef.current?.querySelector(`[data-change-index="${next}"]`);
+      if (targetEl && 'scrollIntoView' in targetEl) {
+        (targetEl as HTMLElement).scrollIntoView({ block: 'center' });
+      }
+      return;
+    }
+    if (views.current.length < 2) return;
     const change = list[next];
     const [a, b] = views.current;
     const lineA = Math.max(1, Math.min(a.state.doc.lines, change.line0 + 1));
@@ -304,13 +418,37 @@ export function DiffEditors({
   synchronized.current = sync;
 
   useEffect(() => {
+    liveChanges.current = effectiveChanges;
+    changeIndexRef.current = 0;
+    setCurrentChange(0);
+    setChangeCount(effectiveChanges.length);
+    if (views.current.length === 2) {
+      const [a, b] = views.current;
+      const currentAfter = b.state.doc.toString().split('\n');
+      a.dispatch({
+        effects: setMinimapRanges.of(
+          buildRanges('before', effectiveChanges, beforeLinesMemo, currentAfter, data.large),
+        ),
+      });
+      b.dispatch({
+        effects: setMinimapRanges.of(
+          buildRanges('after', effectiveChanges, beforeLinesMemo, currentAfter, data.large),
+        ),
+      });
+    }
+  }, [effectiveChanges, beforeLinesMemo, data.large]);
+
+  useEffect(() => {
+    if (viewMode === 'unified') {
+      if (editing && !dirty) setEditing(false);
+      return;
+    }
     if (!left.current || !right.current) return;
     const beforeLines = data.before.split('\n');
     const afterLines = data.after.split('\n');
     const before = Text.of(beforeLines);
     const after = Text.of(afterLines);
-    const changes = data.changes;
-    liveChanges.current = changes;
+    const changes = liveChanges.current;
     changeIndexRef.current = 0;
     setCurrentChange(0);
     setChangeCount(changes.length);
@@ -489,7 +627,15 @@ export function DiffEditors({
       editDiffTimer = setTimeout(() => {
         if (disposed || seq !== editDiffSeq) return;
         const currentAfter = text.split('\n');
-        if (typeof Worker !== 'undefined') {
+        if (ignoreWhitespaceRef.current) {
+          applyLiveDiff(
+            buildChanges(
+              beforeLines.map(normalizeWhitespaceLine),
+              currentAfter.map(normalizeWhitespaceLine),
+            ),
+            currentAfter,
+          );
+        } else if (typeof Worker !== 'undefined') {
           if (!editAnalysis || editAnalysis.isClosed) editAnalysis = new MergeAnalysis();
           void editAnalysis
             .diff(data.before, text)
@@ -589,7 +735,7 @@ export function DiffEditors({
       a.destroy();
       b.destroy();
     };
-  }, [data]);
+  }, [data, viewMode]);
 
   return (
     <>
@@ -612,19 +758,58 @@ export function DiffEditors({
             {changeCount ? `${Math.min(currentChange + 1, changeCount)}/${changeCount} 处差异` : '无差异'}
           </span>
         </div>
+        <div class="diff-mode-toggle" role="group" aria-label="差异视图模式">
+          <button
+            type="button"
+            class={viewMode === 'split' ? 'active' : ''}
+            aria-pressed={viewMode === 'split'}
+            title="左右并排对比视图"
+            onClick={() => setViewMode('split')}
+          >
+            并排
+          </button>
+          <button
+            type="button"
+            class={viewMode === 'unified' ? 'active' : ''}
+            aria-pressed={viewMode === 'unified'}
+            disabled={dirty}
+            title={dirty ? '请先保存或还原未保存的编辑后再切换到单栏视图' : '单栏统一差异视图'}
+            onClick={() => setViewMode('unified')}
+          >
+            单栏
+          </button>
+        </div>
+        <label title="忽略行首尾及连续空格/制表符差异，自动保存设置">
+          <input
+            type="checkbox"
+            checked={ignoreWhitespace}
+            onChange={(e) => setIgnoreWhitespace(e.currentTarget.checked)}
+          />
+          忽略空白
+        </label>
         <label>
-          <input type="checkbox" checked={sync} onChange={(e) => setSync(e.currentTarget.checked)} />
+          <input
+            type="checkbox"
+            checked={sync}
+            disabled={viewMode === 'unified'}
+            onChange={(e) => setSync(e.currentTarget.checked)}
+          />
           同步滚动
         </label>
         {onToggleBlame && <label title="只读取当前文件的前 200 行 blame，编辑期间隐藏，自动保存设置">
-          <input type="checkbox" checked={inlineBlame} onChange={(event) => onToggleBlame?.(event.currentTarget.checked)} />
+          <input
+            type="checkbox"
+            checked={inlineBlame}
+            disabled={viewMode === 'unified'}
+            onChange={(event) => onToggleBlame?.(event.currentTarget.checked)}
+          />
           Inline Blame
         </label>}
         <label title="同时应用于文件 diff 和三栏合并，自动保存设置">
           <input
             type="checkbox"
-            checked={minimap && !data.large}
-            disabled={data.large}
+            checked={minimap && !data.large && viewMode === 'split'}
+            disabled={data.large || viewMode === 'unified'}
             onChange={(event) => setMinimap(event.currentTarget.checked)}
           />
           代码缩略图
@@ -668,7 +853,11 @@ export function DiffEditors({
                 type="checkbox"
                 checked={editing}
                 disabled={saving}
-                onChange={(event) => setEditing(event.currentTarget.checked)}
+                onChange={(event) => {
+                  const next = event.currentTarget.checked;
+                  if (next && viewMode === 'unified') setViewMode('split');
+                  setEditing(next);
+                }}
               />
               轻量编辑
             </label>
@@ -703,10 +892,49 @@ export function DiffEditors({
           {data.simplified ? '差异计算超时，当前显示整块变化' : '大文件模式 · 行级比较'}
         </div>
       )}
-      <div class="diff-editors">
-        <div ref={left} />
-        <div ref={right} class={editing && canEdit ? 'is-editing-pane' : ''} />
-      </div>
+      {viewMode === 'unified' ? (
+        <div
+          ref={unifiedRef}
+          class="diff-unified"
+          role="region"
+          aria-label="单栏统一差异视图"
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if (event.key === 'F7') {
+              event.preventDefault();
+              navigateChange(event.shiftKey ? -1 : 1);
+            }
+          }}
+        >
+          {unifiedRows.map((row, idx) => (
+            <div
+              key={idx}
+              class={
+                'diff-unified-row' +
+                (row.kind === 'delete' ? ' is-delete' : row.kind === 'insert' ? ' is-insert' : '') +
+                (row.changeIndex !== undefined && row.changeIndex === currentChange ? ' is-active-change' : '')
+              }
+              data-change-index={row.changeIndex}
+              onClick={() => {
+                if (row.newLine) selection.current?.(row.newLine, 'RIGHT');
+                else if (row.oldLine) selection.current?.(row.oldLine, 'LEFT');
+              }}
+            >
+              <span class="diff-unified-ln">{row.oldLine ?? ''}</span>
+              <span class="diff-unified-ln">{row.newLine ?? ''}</span>
+              <span class="diff-unified-sign">
+                {row.kind === 'delete' ? '-' : row.kind === 'insert' ? '+' : ' '}
+              </span>
+              <span class="diff-unified-code">{row.text || ' '}</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div class="diff-editors">
+          <div ref={left} />
+          <div ref={right} class={editing && canEdit ? 'is-editing-pane' : ''} />
+        </div>
+      )}
     </>
   );
 }

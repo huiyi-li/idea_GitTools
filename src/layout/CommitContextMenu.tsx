@@ -10,6 +10,7 @@ export function CommitContextMenu({
   historyDisabled,
   onClose,
   onCopyRevision,
+  onCopyMessage,
   onSavePatch,
   onSelectCommit,
   onPreviewNavigation,
@@ -26,6 +27,7 @@ export function CommitContextMenu({
   historyDisabled: boolean;
   onClose: () => void;
   onCopyRevision: () => void;
+  onCopyMessage?: () => void;
   onSavePatch: () => void;
   onSelectCommit: (hash: string) => void;
   onPreviewNavigation: (target: string, action?: NavigationAction, creating?: boolean) => void;
@@ -70,6 +72,11 @@ export function CommitContextMenu({
       <button role="menuitem" disabled={busy} onClick={onCopyRevision}>
         复制 Revision Number
       </button>
+      {onCopyMessage && (
+        <button role="menuitem" disabled={busy} onClick={onCopyMessage}>
+          复制提交说明
+        </button>
+      )}
       <button role="menuitem" disabled={busy} onClick={onSavePatch}>
         保存为 Patch…
       </button>

@@ -27,11 +27,36 @@ export interface Branch {
   behind: number;
 }
 
+export interface TagSummary {
+  name: string;
+  hash: string;
+  subject: string;
+}
+
+export interface RemoteSummary {
+  name: string;
+  url: string;
+}
+
+export interface GitConfigValues {
+  userName: string;
+  userEmail: string;
+  autocrlf: string;
+  pullRebase: string;
+}
+
+export interface GitConfigSummary {
+  local: GitConfigValues;
+  global: GitConfigValues;
+}
+
 export interface Status {
   repository: Repository;
   changes: Change[];
   branches: Branch[];
   stashes: { reference: string; hash: string; message: string }[];
+  tags?: TagSummary[];
+  remotes?: RemoteSummary[];
 }
 
 export interface SubmoduleStatus {

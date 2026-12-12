@@ -79,6 +79,7 @@ const SettingsModal = lazy(() => import('./SettingsModal').then((m) => ({ defaul
 const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ default: m.CommandPalette })));
 const BisectDialog = lazy(() => import('./BisectDialog').then((m) => ({ default: m.BisectDialog })));
 const SubmoduleDialog = lazy(() => import('./SubmoduleDialog').then((m) => ({ default: m.SubmoduleDialog })));
+const GitConfigDialog = lazy(() => import('./GitConfigDialog').then((m) => ({ default: m.GitConfigDialog })));
 type View = 'log' | 'changes';
 type Dialog = { kind: 'branch' | 'stash' | 'shelf'; value: string };
 interface RepositorySession {
@@ -123,6 +124,11 @@ const ChangeList = memo(function ChangeList({
   onAssign,
   onOpenExternal,
   onRevealExternal,
+  onFileHistory,
+  onFileBlame,
+  onLocalHistory,
+  onCopyPath,
+  onRestoreRevision,
   changeLists,
   unstage,
   groupByDir,
@@ -139,11 +145,63 @@ const ChangeList = memo(function ChangeList({
   onAssign?: (change: Change) => void;
   onOpenExternal?: (path: string) => void;
   onRevealExternal?: (path: string) => void;
+  onFileHistory?: (path: string) => void;
+  onFileBlame?: (path: string) => void;
+  onLocalHistory?: (path: string) => void;
+  onCopyPath?: (path: string) => void;
+  onRestoreRevision?: (path: string) => void;
   changeLists?: ChangeListGroup[];
   unstage?: boolean;
   groupByDir?: boolean;
   busy: boolean;
 }) {
+  const [multiSelected, setMultiSelected] = useState<string[]>([]);
+  const [rowContext, setRowContext] = useState<{ path: string; point: { x: number; y: number } }>();
+  const hasMenu = Boolean(
+    onDiscard || onOpen || onFileHistory || onFileBlame || onLocalHistory || onCopyPath || onRestoreRevision,
+  );
+  const multiSet = useMemo(() => new Set(multiSelected), [multiSelected]);
+  const selectedChanges = useMemo(
+    () => changes.filter((c) => multiSet.has(c.path) && !c.conflict),
+    [changes, multiSet],
+  );
+
+  useEffect(() => {
+    setMultiSelected((prev) => {
+      if (!prev.length) return prev;
+      const valid = new Set(changes.map((c) => c.path));
+      const next = prev.filter((p) => valid.has(p));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [changes]);
+
+  function handleRowClick(event: MouseEvent, change: Change) {
+    if ((onStage || onDiscard) && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      setMultiSelected((prev) => {
+        const base = prev.length ? prev : selected ? [selected] : [];
+        return base.includes(change.path)
+          ? base.filter((p) => p !== change.path)
+          : [...base, change.path];
+      });
+      onSelect(change);
+      return;
+    }
+    if ((onStage || onDiscard) && event.shiftKey && selected) {
+      event.preventDefault();
+      const start = changes.findIndex((c) => c.path === selected);
+      const end = changes.findIndex((c) => c.path === change.path);
+      if (start >= 0 && end >= 0) {
+        const [from, to] = start < end ? [start, end] : [end, start];
+        setMultiSelected(changes.slice(from, to + 1).map((c) => c.path));
+      }
+      onSelect(change);
+      return;
+    }
+    if (multiSelected.length) setMultiSelected([]);
+    onSelect(change);
+  }
+
   function renderRow(change: Change, hideDir = false) {
     const statusCode = change.conflict ? 'U' : change.index === ' ' ? change.workTree : change.index;
     const statusTone = change.conflict
@@ -157,15 +215,22 @@ const ChangeList = memo(function ChangeList({
             : statusCode === '?'
               ? 'unknown'
               : 'modified';
+    const isSelected = selected === change.path || multiSet.has(change.path);
     return (
       <div
-        class={`file-row ${selected === change.path ? 'selected' : ''}`}
+        class={`file-row ${isSelected ? 'selected' : ''}`}
         key={change.path}
         role="listitem"
+        onContextMenu={(event) => {
+          if (!hasMenu || busy || change.conflict) return;
+          event.preventDefault();
+          onSelect(change);
+          setRowContext({ path: change.path, point: { x: event.clientX, y: event.clientY } });
+        }}
       >
         <button
           class="file-select"
-          onClick={() => onSelect(change)}
+          onClick={(event) => handleRowClick(event, change)}
           onDblClick={() => { if (!busy) onOpen?.(change); }}
           onKeyDown={(event) => {
             if (onOpen && !busy && event.key === 'Enter') {
@@ -187,7 +252,7 @@ const ChangeList = memo(function ChangeList({
             </span>
           )}
         </button>
-        {(onStage || onDiscard) && (
+        {(onStage || hasMenu) && (
           <span class="file-row-actions">
             {onStage && (
               <button
@@ -201,22 +266,41 @@ const ChangeList = memo(function ChangeList({
                 <span>{unstage ? '取消暂存' : '暂存'}</span>
               </button>
             )}
-            {onDiscard && (
-              <ActionMenu label={`文件操作 ${change.path}`} disabled={busy || change.conflict}>
+            {hasMenu && (
+              <ActionMenu
+                label={`文件操作 ${change.path}`}
+                disabled={busy || change.conflict}
+                contextPoint={rowContext?.path === change.path ? rowContext.point : undefined}
+              >
                 {() => (
                   <>
-                    {!unstage && (
+                    {onOpen && (
+                      <button onClick={() => onOpen(change)}>在三栏审阅器中打开</button>
+                    )}
+                    {onDiscard && !unstage && (
                       <button onClick={() => onDiscard([change], 'unstaged')}>放弃未暂存更改…</button>
                     )}
-                    {unstage && <button onClick={() => onStage?.([change], true)}>取消暂存</button>}
+                    {onDiscard && unstage && (
+                      <button onClick={() => onStage?.([change], true)}>取消暂存</button>
+                    )}
                     {onHunks && (
                       <button onClick={() => onHunks(change, unstage ? 'staged' : 'unstaged')}>
                         {unstage ? '按块／按行取消暂存…' : '按块／按行暂存…'}
                       </button>
                     )}
                     {onAssign && changeLists && <button onClick={() => onAssign(change)}>移动到 Changelist…</button>}
-                    <button onClick={() => onDiscard([change], 'all')}>放弃此文件全部更改…</button>
+                    {onDiscard && (
+                      <button class="menu-item-danger" onClick={() => onDiscard([change], 'all')}>放弃此文件全部更改…</button>
+                    )}
                     {onIgnore && <button onClick={() => onIgnore(change.path)}>忽略规则／停止跟踪…</button>}
+                    {onRestoreRevision && (
+                      <button onClick={() => onRestoreRevision(change.path)}>恢复此文件到此提交版本</button>
+                    )}
+                    {(onFileHistory || onFileBlame || onLocalHistory || onCopyPath) && <hr />}
+                    {onFileHistory && <button onClick={() => onFileHistory(change.path)}>查看文件历史…</button>}
+                    {onFileBlame && <button onClick={() => onFileBlame(change.path)}>查看 Blame 注解…</button>}
+                    {onLocalHistory && <button onClick={() => onLocalHistory(change.path)}>查看 Local History…</button>}
+                    {onCopyPath && <button onClick={() => onCopyPath(change.path)}>复制相对路径</button>}
                     {(onOpenExternal || onRevealExternal) && <hr />}
                     {onOpenExternal && change.workTree !== 'D' && change.index !== 'D' && (
                       <button onClick={() => onOpenExternal(change.path)}>在外部编辑器中打开</button>
@@ -271,6 +355,40 @@ const ChangeList = memo(function ChangeList({
 
   return (
     <div class="file-list" role="list" aria-label="文件列表">
+      {selectedChanges.length >= 2 && (onStage || onDiscard) && (
+        <div class="batch-selection-bar">
+          <span>已选 {selectedChanges.length} 项</span>
+          <span class="spacer" />
+          {onStage && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                onStage(selectedChanges, !!unstage);
+                setMultiSelected([]);
+              }}
+            >
+              {unstage ? '批量取消暂存' : '批量暂存'}
+            </button>
+          )}
+          {onDiscard && (
+            <button
+              type="button"
+              class="menu-item-danger"
+              disabled={busy}
+              onClick={() => {
+                onDiscard(selectedChanges, unstage ? 'all' : 'unstaged');
+                setMultiSelected([]);
+              }}
+            >
+              批量放弃…
+            </button>
+          )}
+          <button type="button" onClick={() => setMultiSelected([])}>
+            取消
+          </button>
+        </div>
+      )}
       {groupByDir ? renderGrouped() : changes.map((change) => renderRow(change))}
       {!changes.length && <div class="empty small">暂无文件</div>}
     </div>
@@ -332,6 +450,9 @@ export function App() {
   const [comparisonBranch, setComparisonBranch] = useState<string | null>(null);
   const [showConsole, setShowConsole] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [showGitConfig, setShowGitConfig] = useState(false);
+  const [commitNoVerify, setCommitNoVerify] = useState(false);
+  const [commitSignoff, setCommitSignoff] = useState(false);
   const [showBisect, setShowBisect] = useState(false);
   const [showSubmodules, setShowSubmodules] = useState(false);
   const [showUpdates, setShowUpdates] = useState(false);
@@ -566,6 +687,7 @@ export function App() {
     setManagerStash(undefined);
     setManagerRevision('');
     setShowDiagnostics(false);
+    setShowGitConfig(false);
     setShowBisect(false);
     setShowSubmodules(false);
     setHunks(null);
@@ -931,7 +1053,12 @@ export function App() {
       const excludedPaths = [...new Set(excluded.flatMap(changeListPath))];
       try {
         if (excludedPaths.length) await call('stage_paths', { root: path, paths: excludedPaths, unstage: true });
-        await call('create_commit', { root: path, message });
+        await call('create_commit', {
+          root: path,
+          message,
+          ...(commitNoVerify ? { noVerify: true } : {}),
+          ...(commitSignoff ? { signoff: true } : {}),
+        });
         const nextMessages = [message.trim(), ...messageHistory.filter((item) => item !== message.trim())].slice(0, 30);
         setMessageHistory(nextMessages);
         try {
@@ -970,6 +1097,51 @@ export function App() {
       setError(`复制 Revision 失败。${String(error)}`);
     }
     setCommitContext(null);
+  }
+
+  async function copyText(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice(`已复制${label}`);
+    } catch {
+      setError('无法复制到剪贴板');
+    }
+  }
+
+  async function openTerminal() {
+    if (!root) return;
+    try {
+      await call('open_in_terminal', { root });
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function initRepository() {
+    const picked = await open({ directory: true, multiple: false, title: '选择要初始化 Git 仓库的目录' });
+    if (typeof picked !== 'string' || !picked) return;
+    try {
+      const initialized = await call<string>('init_repository', { path: picked });
+      await openPath(initialized, true);
+      setNotice('已初始化新的 Git 仓库');
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  function openFileHistoryFor(path: string, tab: 'history' | 'blame' = 'history', rev: string | null = null) {
+    setTarget((prev) => ({ path, oldPath: prev?.oldPath ?? null, revision: rev }));
+    setFileHistoryTab(tab);
+    setFileHistoryRevision(rev);
+    setFileHistory(true);
+  }
+
+  async function restoreFileFromRevision(revision: string, path: string) {
+    await mutate(
+      'restore_file_from_revision',
+      { revision, path },
+      `恢复 ${path} 到 ${revision.slice(0, 8)}`,
+    );
   }
 
   async function saveCommitPatch() {
@@ -1372,6 +1544,9 @@ export function App() {
       { id: 'close-all-tabs', label: '关闭全部仓库标签', category: '仓库标签', keywords: 'close all tabs', icon: 'general/close', disabled: !!busy || !openTabs.length, run: () => closeAllTabs() },
       { id: 'workspace', label: '管理工作区多仓库', category: '仓库', keywords: 'workspace scan', icon: 'nodes/folder', run: () => { startupOpen.current = false; setShowWorkspace(true); } },
       { id: 'clone', label: '克隆远程仓库', category: '仓库', keywords: 'clone git', icon: 'general/add', run: () => setShowClone(true) },
+      { id: 'init-repo', label: '初始化新的 Git 仓库 (git init)', category: '仓库', keywords: 'init new repo', icon: 'general/add', run: () => void initRepository() },
+      { id: 'open-terminal', label: '在系统终端中打开当前仓库', category: '仓库', keywords: 'terminal shell powershell cmd', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => void openTerminal() },
+      { id: 'git-config', label: 'Git 身份与基础配置 (user.name / email)', category: '设置', keywords: 'config user name email autocrlf', icon: 'general/settings', disabled: !root || !!busy, run: () => setShowGitConfig(true) },
       { id: 'update-project', label: '更新项目 (Pull / Auto-Shelf)', category: '远程同步', keywords: 'pull update rebase merge', shortcut: 'Ctrl+T', icon: 'vcs/update', disabled: !root || !!busy, run: () => setTransfer('pull') },
       { id: 'fetch', label: 'Fetch 获取远程更新', category: '远程同步', keywords: 'fetch remote', icon: 'vcs/fetch', disabled: !root || !!busy, run: () => setTransfer('fetch') },
       { id: 'push', label: 'Push 推送提交', category: '远程同步', keywords: 'push remote', icon: 'vcs/push', disabled: !root || !!busy, run: () => setTransfer('push') },
@@ -1514,6 +1689,13 @@ export function App() {
         onOpenRecovery={() => setShowRecovery(true)}
         onOpenTransfer={(action) => setTransfer(action)}
         onRefresh={() => void perform('刷新', () => refresh(undefined, false, true))}
+        onOpenTerminal={() => void openTerminal()}
+        onOpenGitConfig={() => setShowGitConfig(true)}
+        onQuickCheckout={(branchFull) => void previewNavigation(branchFull)}
+        onCreateBranch={() => {
+          if (status?.repository.head) void previewNavigation('HEAD', 'checkout', true);
+          else setDialog({ kind: 'branch', value: '' });
+        }}
       />
 
       {openTabs.length > 0 && (
@@ -1574,6 +1756,7 @@ export function App() {
             </button>
             <button disabled={!!busy} onClick={() => void openFolder()}>打开包含多个仓库的文件夹</button>
             <button disabled={!!busy} onClick={() => setShowClone(true)}>克隆远程仓库</button>
+            <button disabled={!!busy} onClick={() => void initRepository()}>初始化新仓库</button>
           </div>
           {!!recent.length && (
             <section class="recent">
@@ -1650,7 +1833,14 @@ export function App() {
                     action: pop ? 'pop' : 'apply', hash: stash.hash, reference: stash.reference,
                     message: '', keepIndex: false, includeUntracked: false, paths: [],
                   } }, pop ? '弹出储藏' : '应用储藏', true)}
+                  onDropStash={(stash) => void mutate('edit_stash', { expected: status.stashes, request: {
+                    action: 'drop', hash: stash.hash, reference: stash.reference,
+                    message: '', keepIndex: false, includeUntracked: false, paths: [],
+                  } }, '删除储藏')}
                   onManageStash={(stash) => openManager('stashes', stash)}
+                  onManageTags={() => openManager('tags')}
+                  onManageRemotes={() => setShowRemotes(true)}
+                  onCopyText={(text, label) => void copyText(text, label)}
                   onOpen={(path) => void openPath(path)}
                   onAction={branchAction}
                 />
@@ -1827,6 +2017,10 @@ export function App() {
                           groupByDir={groupFilesByDir}
                           busy={!!busy}
                           onOpen={(change) => setReview({ root, details, path: change.path })}
+                          onFileHistory={(path) => openFileHistoryFor(path, 'history', details.commit.hash)}
+                          onFileBlame={(path) => openFileHistoryFor(path, 'blame', details.commit.hash)}
+                          onCopyPath={(path) => void copyText(path, '文件路径')}
+                          onRestoreRevision={(path) => void restoreFileFromRevision(details.commit.hash, path)}
                           onSelect={(change) =>
                             setTarget({
                               path: change.path,
@@ -1958,6 +2152,10 @@ export function App() {
                         onAssign={(change) => setChangeListTarget(change)}
                         onOpenExternal={(path) => void call('open_in_editor', { root, path, customCommand: getSetting('externalEditorCommand') || undefined }).catch((e) => setError(String(e)))}
                         onRevealExternal={(path) => void call('reveal_in_explorer', { root, path }).catch((e) => setError(String(e)))}
+                        onFileHistory={(path) => openFileHistoryFor(path, 'history')}
+                        onFileBlame={(path) => openFileHistoryFor(path, 'blame')}
+                        onLocalHistory={(path) => setLocalHistoryPath(path)}
+                        onCopyPath={(path) => void copyText(path, '文件路径')}
                         changeLists={changeLists}
                         groupByDir={groupFilesByDir}
                         busy={!!busy}
@@ -1990,6 +2188,10 @@ export function App() {
                         onAssign={(change) => setChangeListTarget(change)}
                         onOpenExternal={(path) => void call('open_in_editor', { root, path, customCommand: getSetting('externalEditorCommand') || undefined }).catch((e) => setError(String(e)))}
                         onRevealExternal={(path) => void call('reveal_in_explorer', { root, path }).catch((e) => setError(String(e)))}
+                        onFileHistory={(path) => openFileHistoryFor(path, 'history')}
+                        onFileBlame={(path) => openFileHistoryFor(path, 'blame')}
+                        onLocalHistory={(path) => setLocalHistoryPath(path)}
+                        onCopyPath={(path) => void copyText(path, '文件路径')}
                         changeLists={changeLists}
                         unstage
                         groupByDir={groupFilesByDir}
@@ -2031,6 +2233,26 @@ export function App() {
                       disabled={!!busy}
                       onInput={(event) => setMessage(event.currentTarget.value)}
                     />
+                    <div class="commit-options-row">
+                      <label title="跳过 pre-commit / commit-msg 钩子 (--no-verify)">
+                        <input
+                          type="checkbox"
+                          checked={commitNoVerify}
+                          disabled={!!busy}
+                          onChange={(e) => setCommitNoVerify(e.currentTarget.checked)}
+                        />
+                        跳过钩子
+                      </label>
+                      <label title="自动追加 Signed-off-by 署名行 (--signoff)">
+                        <input
+                          type="checkbox"
+                          checked={commitSignoff}
+                          disabled={!!busy}
+                          onChange={(e) => setCommitSignoff(e.currentTarget.checked)}
+                        />
+                        Signed-off-by
+                      </label>
+                    </div>
                     <div class="commit-summary">
                       {stagedFiles.length} 个暂存文件{activeList ? ` · ${activeList.name}` : ''}
                       <span class="spacer" />
@@ -2127,6 +2349,7 @@ export function App() {
       {showClone && <CloneDialog onOpen={(path) => openPath(path, true)} onClose={() => setShowClone(false)} />}
       {showRemotes && root && <RemoteDialog key={root} root={root} onClose={() => setShowRemotes(false)} onChanged={() => refresh(root)} />}
       {showDiagnostics && root && <DiagnosticsDialog key={root} root={root} onClose={() => setShowDiagnostics(false)} />}
+      {showGitConfig && root && <GitConfigDialog key={root} root={root} onClose={() => setShowGitConfig(false)} />}
       {showBisect && root && <BisectDialog key={root} root={root} onClose={() => setShowBisect(false)} onChanged={() => refresh(root, true)} />}
       {showSubmodules && root && <SubmoduleDialog key={root} root={root} onClose={() => setShowSubmodules(false)} onChanged={() => refresh(root, true)} />}
       {showManager && root && <RepositoryManager key={`${root}-${managerTab}-${managerStash?.reference ?? ''}-${managerStash?.hash ?? ''}-${managerRevision}`} root={root}
@@ -2212,6 +2435,10 @@ export function App() {
           historyDisabled={historyDisabled}
           onClose={() => setCommitContext(null)}
           onCopyRevision={() => void copyCommitRevision()}
+          onCopyMessage={() => {
+            void copyText(commitContext.commit.subject, '提交说明');
+            setCommitContext(null);
+          }}
           onSavePatch={() => void saveCommitPatch()}
           onSelectCommit={(hash) => setSelected(hash)}
           onPreviewNavigation={(target, action, creating) =>

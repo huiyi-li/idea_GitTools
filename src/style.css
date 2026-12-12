@@ -298,16 +298,28 @@ input[type='checkbox'] {
   border-radius: 5px;
 }
 .current-branch-chip {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
   max-width: 240px;
   min-width: 0;
-  color: var(--fg-info);
-  font-size: 12px;
+}
+.current-branch-chip .action-menu {
+  max-width: 100%;
+  min-width: 0;
+}
+.current-branch-chip .action-menu .tool-button {
+  height: 28px;
+  max-width: 100%;
   padding: 2px 8px;
   border-radius: 5px;
   background: var(--bg-tag);
+  color: var(--fg-info);
+  font-size: 12px;
+  gap: 5px;
+}
+.current-branch-chip .action-menu .tool-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--fg);
 }
 .header-actions {
   margin-left: auto;
@@ -489,6 +501,32 @@ input[type='checkbox'] {
 .changes-panel > .panel-heading > span:first-child { flex-shrink: 0; white-space: nowrap; }
 .changes-panel > .panel-heading > label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 11px; color: var(--fg-info); }
 .change-list-filter select { max-width: 120px; height: 24px; padding: 1px 6px; }
+.batch-selection-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  background: var(--bg-selection);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--fg-strong);
+}
+.batch-selection-bar button {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-input);
+  color: var(--fg);
+}
+.batch-selection-bar button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.batch-selection-bar .spacer {
+  flex: 1;
+}
 .branches-panel {
   display: flex;
   flex: 1;
@@ -1193,6 +1231,20 @@ input[type='checkbox'] {
   color: var(--fg-info);
   font-size: 11px;
 }
+.commit-options-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.commit-options-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--fg-info);
+}
 .commit-actions-row {
   display: flex;
   align-items: center;
@@ -1323,6 +1375,82 @@ input[type='checkbox'] {
 }
 .is-editing-pane {
   box-shadow: inset 0 0 0 1px var(--diff-cursor);
+}
+.diff-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--bg-input);
+}
+.diff-mode-toggle button {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg-info);
+}
+.diff-mode-toggle button + button {
+  border-left: 1px solid var(--border-subtle);
+}
+.diff-mode-toggle button.active {
+  background: var(--bg-selection);
+  color: var(--fg-strong);
+}
+.diff-unified {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--editor-font-size, 12px);
+  line-height: var(--editor-line-height, 20px);
+  background: var(--bg-editor);
+  color: var(--fg);
+  padding: 8px 0;
+}
+.diff-unified-row {
+  display: grid;
+  grid-template-columns: 46px 46px 20px minmax(0, 1fr);
+  align-items: stretch;
+  min-height: var(--editor-line-height, 20px);
+}
+.diff-unified-row.is-delete {
+  background: var(--diff-delete-bg);
+}
+.diff-unified-row.is-insert {
+  background: var(--diff-insert-bg);
+}
+.diff-unified-row.is-active-change {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.diff-unified-ln {
+  padding: 0 6px;
+  text-align: right;
+  color: var(--fg-secondary);
+  background: var(--bg);
+  border-right: 1px solid var(--border-subtle);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.diff-unified-sign {
+  text-align: center;
+  user-select: none;
+  color: var(--fg-secondary);
+  font-weight: 600;
+}
+.diff-unified-row.is-delete .diff-unified-sign {
+  color: var(--fg-danger, #f75464);
+}
+.diff-unified-row.is-insert .diff-unified-sign {
+  color: var(--fg-added, #57965c);
+}
+.diff-unified-code {
+  padding: 0 12px 0 4px;
+  white-space: pre;
+  tab-size: 4;
 }
 .cm-editor,
 .cm-scroller,

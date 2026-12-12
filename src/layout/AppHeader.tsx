@@ -31,6 +31,10 @@ export function AppHeader({
   onOpenRecovery,
   onOpenTransfer,
   onRefresh,
+  onOpenTerminal,
+  onOpenGitConfig,
+  onQuickCheckout,
+  onCreateBranch,
 }: {
   root: string;
   status: Status | null;
@@ -61,7 +65,12 @@ export function AppHeader({
   onOpenRecovery: () => void;
   onOpenTransfer: (action: 'fetch' | 'pull' | 'push') => void;
   onRefresh: () => void;
+  onOpenTerminal?: () => void;
+  onOpenGitConfig?: () => void;
+  onQuickCheckout?: (branchFull: string) => void;
+  onCreateBranch?: () => void;
 }) {
+  const localBranches = status?.branches.filter((b) => !b.remote) ?? [];
   return (
     <header class="app-header">
       <div class="brand">
@@ -107,12 +116,41 @@ export function AppHeader({
         </ActionMenu>
       </div>
       {status && (
-        <span class="current-branch-chip">
-          <Icon name="dvcs/branchLabel" />
-          <span class="ellipsis">
-            {status.repository.branch ?? status.repository.head?.slice(0, 8) ?? '尚无提交'}
-          </span>
-        </span>
+        <div class="current-branch-chip">
+          <ActionMenu
+            label="快速切换分支"
+            icon="dvcs/branchLabel"
+            text={status.repository.branch ?? status.repository.head?.slice(0, 8) ?? '尚无提交'}
+            disabled={busy}
+          >
+            {() => (
+              <>
+                <div class="menu-caption">本地分支</div>
+                {localBranches.map((item) => (
+                  <button
+                    key={item.full}
+                    disabled={item.current || busy}
+                    onClick={() => onQuickCheckout?.(item.full)}
+                  >
+                    <Icon name={item.current ? 'general/greenCheckmark' : 'dvcs/branchLabel'} />
+                    <span class="ellipsis">{item.name}</span>
+                  </button>
+                ))}
+                {!localBranches.length && <div class="menu-caption">暂无本地分支</div>}
+                <hr />
+                {onCreateBranch && (
+                  <button disabled={busy} onClick={onCreateBranch}>
+                    <Icon name="general/add" />
+                    新建并切换分支…
+                  </button>
+                )}
+                <button disabled={busy} onClick={() => onOpenManager('branches')}>
+                  管理全部分支与标签…
+                </button>
+              </>
+            )}
+          </ActionMenu>
+        </div>
       )}
       <div class="header-actions">
         <ToolButton
@@ -148,10 +186,22 @@ export function AppHeader({
           <hr />
           <div class="menu-caption">多仓库与诊断工具</div>
           <button onClick={onOpenMultiRepo}>批量远程同步与跨仓库记录</button>
+          {onOpenGitConfig && <button onClick={onOpenGitConfig}>Git 身份与基础配置…</button>}
+          {onOpenTerminal && <button onClick={onOpenTerminal}>在终端中打开当前仓库</button>}
           <button onClick={onOpenDiagnostics}>Git 诊断</button>
           <button onClick={onOpenBisect}>Bisect</button>
           <button onClick={onOpenSubmodules}>Submodule 管理</button>
         </ActionMenu>
+        {onOpenTerminal && (
+          <ToolButton
+            icon="toolwindows/vcs"
+            label="在终端中打开当前仓库"
+            disabled={!root || busy}
+            onClick={onOpenTerminal}
+          >
+            <span>终端</span>
+          </ToolButton>
+        )}
         <ToolButton
           icon="general/add"
           label="克隆仓库"

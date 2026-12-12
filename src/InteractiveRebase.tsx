@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { call, type Commit, type Details } from './api';
 import { Modal } from './ui/controls';
 import { TransportProgress } from './TransportDialog';
@@ -59,6 +59,11 @@ export function InteractiveRebase({
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState('');
   const [id, setId] = useState('');
+  useEffect(() => {
+    if (initialAction) {
+      void load();
+    }
+  }, []);
   async function load() {
     if (busy) return;
     setBusy(true);

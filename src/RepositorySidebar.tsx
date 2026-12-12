@@ -17,7 +17,11 @@ export const RepositorySidebar = memo(function RepositorySidebar({
   onFetch,
   onStash,
   onApplyStash,
+  onDropStash,
   onManageStash,
+  onManageTags,
+  onManageRemotes,
+  onCopyText,
   onOpen,
   onAction,
   onManage,
@@ -33,7 +37,11 @@ export const RepositorySidebar = memo(function RepositorySidebar({
   onFetch: () => void;
   onStash: () => void;
   onApplyStash: (stash: Status['stashes'][number], pop?: boolean) => void;
+  onDropStash?: (stash: Status['stashes'][number]) => void;
   onManageStash: (stash?: Status['stashes'][number]) => void;
+  onManageTags?: () => void;
+  onManageRemotes?: () => void;
+  onCopyText?: (text: string, label: string) => void;
   onOpen: (path: string) => void;
   onAction: (branch: Branch, action: BranchAction) => void;
   onManage: () => void;
@@ -43,6 +51,8 @@ export const RepositorySidebar = memo(function RepositorySidebar({
   const [groupByDir, setGroupByDir] = useSetting('groupBranchesByDir');
   const [context, setContext] = useState<{ branch: string; point: { x: number; y: number } }>();
   const [stashContext, setStashContext] = useState<{ reference: string; point: { x: number; y: number } }>();
+  const [tagContext, setTagContext] = useState<{ name: string; point: { x: number; y: number } }>();
+  const [remoteContext, setRemoteContext] = useState<{ name: string; point: { x: number; y: number } }>();
   const [favorites, setFavorites] = useState<string[]>(() => readSaved<string[]>(`branch.favorites.${status.repository.root}`, []));
   useEffect(() => {
     setFavorites(readSaved<string[]>(`branch.favorites.${status.repository.root}`, []));
@@ -301,6 +311,9 @@ export const RepositorySidebar = memo(function RepositorySidebar({
                       <button onClick={() => onManageStash(stash)}>取消储藏／恢复到新分支…</button>
                       <button onClick={() => onManageStash(stash)}>显示储藏差异／与本地比较…</button>
                       <hr />
+                      {onDropStash && (
+                        <button class="menu-item-danger" onClick={() => onDropStash(stash)}>直接删除此储藏</button>
+                      )}
                       <button class="menu-item-danger" onClick={() => onManageStash(stash)}>删除／清空储藏…</button>
                     </>
                   )}
@@ -308,6 +321,113 @@ export const RepositorySidebar = memo(function RepositorySidebar({
               </div>
             ))}
             {!status.stashes.length && <div class="sidebar-hint">暂无 Stash</div>}
+            {!!status.tags?.length && (
+              <details class="tree-group">
+                <summary>
+                  <Icon name="general/chevronRight" class="tree-chevron" />
+                  <Icon name="dvcs/branchLabel" />
+                  标签 (Tags)
+                  <span class="tree-hint">{status.tags.length}</span>
+                </summary>
+                {status.tags.slice(0, 60).map((tag) => {
+                  const fullRef = `refs/tags/${tag.name}`;
+                  return (
+                    <div
+                      class="branch-line"
+                      key={tag.name}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        if (!busy) setTagContext({ name: tag.name, point: { x: event.clientX, y: event.clientY } });
+                      }}
+                    >
+                      <button
+                        class={`branch-item ${branch === fullRef ? 'active' : ''}`}
+                        title={`${tag.name} · ${tag.hash.slice(0, 8)}${tag.subject ? `\n${tag.subject}` : ''}\n单击筛选日志，双击签出`}
+                        onClick={() => onFilter(fullRef)}
+                        onDblClick={() => { if (!busy) onCheckout(fullRef); }}
+                      >
+                        <Icon name="dvcs/branchLabel" />
+                        <span class="ellipsis">{tag.name}</span>
+                      </button>
+                      <div class="branch-actions">
+                        <ActionMenu
+                          label={`标签操作 ${tag.name}`}
+                          disabled={busy}
+                          contextPoint={tagContext?.name === tag.name ? tagContext.point : undefined}
+                        >
+                          {() => (
+                            <>
+                              <div class="menu-caption">{tag.name} · {tag.hash.slice(0, 8)}</div>
+                              <button onClick={() => onFilter(fullRef)}>筛选此标签日志</button>
+                              <button onClick={() => onCheckout(fullRef)}>签出此标签…</button>
+                              {onCopyText && <button onClick={() => onCopyText(tag.name, '标签名')}>复制标签名</button>}
+                              {onManageTags && (
+                                <>
+                                  <hr />
+                                  <button onClick={onManageTags}>推送或删除标签…</button>
+                                </>
+                              )}
+                            </>
+                          )}
+                        </ActionMenu>
+                      </div>
+                    </div>
+                  );
+                })}
+                {status.tags.length > 60 && onManageTags && (
+                  <button class="branch-item" onClick={onManageTags}>
+                    查看全部 {status.tags.length} 个标签…
+                  </button>
+                )}
+              </details>
+            )}
+            {!!status.remotes?.length && (
+              <details class="tree-group">
+                <summary>
+                  <Icon name="general/chevronRight" class="tree-chevron" />
+                  <Icon name="vcs/cloud" />
+                  远程 (Remotes)
+                  <span class="tree-hint">{status.remotes.length}</span>
+                </summary>
+                {status.remotes.map((remote) => (
+                  <div
+                    class="branch-line"
+                    key={remote.name}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      if (!busy) setRemoteContext({ name: remote.name, point: { x: event.clientX, y: event.clientY } });
+                    }}
+                  >
+                    <button
+                      class="branch-item"
+                      title={`${remote.name}\n${remote.url}`}
+                      disabled={busy}
+                      onClick={() => onManageRemotes?.()}
+                    >
+                      <Icon name="vcs/cloud" />
+                      <span class="ellipsis">{remote.name}</span>
+                      <span class="tree-hint ellipsis" style={{ maxWidth: '100px' }}>{remote.url}</span>
+                    </button>
+                    <div class="branch-actions">
+                      <ActionMenu
+                        label={`远程操作 ${remote.name}`}
+                        disabled={busy}
+                        contextPoint={remoteContext?.name === remote.name ? remoteContext.point : undefined}
+                      >
+                        {() => (
+                          <>
+                            <div class="menu-caption">{remote.name}</div>
+                            <button onClick={onFetch}>Fetch 获取远程更新…</button>
+                            {onCopyText && <button onClick={() => onCopyText(remote.url, '远程 URL')}>复制远程 URL</button>}
+                            {onManageRemotes && <button onClick={onManageRemotes}>管理远程仓库…</button>}
+                          </>
+                        )}
+                      </ActionMenu>
+                    </div>
+                  </div>
+                ))}
+              </details>
+            )}
             {!!recent.length && (
               <details class="tree-group recent-repositories">
                 <summary>
