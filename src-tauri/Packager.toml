@@ -28,5 +28,9 @@ resources = [
 path = "ideagittool-desktop.exe"
 main = true
 
+[wix]
+template = "wix/main.wxs"
+
 [nsis]
 installMode = "both"
+languages = ["SimpChinese", "English"]
