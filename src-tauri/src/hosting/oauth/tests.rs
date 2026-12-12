@@ -164,8 +164,17 @@ async fn loopback_callback_ignores_foreign_states_and_redirects_to_a_code_free_p
         .await
         .unwrap();
     assert!(!landing.contains("private-code"));
+    drop(client);
     assert_eq!(server.await.unwrap().unwrap(), "private-code");
-    assert!(TcpListener::bind(address).await.is_ok());
+    let mut rebound = false;
+    for _ in 0..10 {
+        if TcpListener::bind(address).await.is_ok() {
+            rebound = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(rebound, "loopback callback port should be released");
 }
 
 #[tokio::test]

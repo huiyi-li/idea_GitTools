@@ -370,6 +370,201 @@ impl Git {
         Ok(())
     }
 
+    pub async fn add_submodule(&self, url: &str, path: &str) -> Result<(), String> {
+        let url = url.trim();
+        let path = path.trim();
+        if url.is_empty() || url.starts_with('-') || url.contains('\0') || url.contains('\n') {
+            return Err("请输入有效的子模块仓库地址".into());
+        }
+        validate_path(path)?;
+        self.bytes(&["submodule", "add", "--", url, path]).await?;
+        Ok(())
+    }
+
+    pub async fn sync_submodules(&self) -> Result<(), String> {
+        self.bytes(&["submodule", "sync", "--recursive"]).await?;
+        Ok(())
+    }
+
+    pub async fn deinit_submodule(&self, path: &str, force: bool) -> Result<(), String> {
+        validate_path(path)?;
+        let modules = self.submodules().await?;
+        if !modules.iter().any(|module| module.path == path) {
+            return Err("未找到指定子模块，请先刷新子模块列表".into());
+        }
+        let mut args = vec!["submodule", "deinit"];
+        if force {
+            args.push("--force");
+        }
+        args.extend(["--", path]);
+        self.bytes(&args).await?;
+        Ok(())
+    }
+
+    pub async fn preview_clean(&self, include_ignored: bool) -> Result<Vec<CleanEntry>, String> {
+        let untracked_raw = self.bytes(&["-c", "core.quotepath=false", "clean", "-fdn"]).await?;
+        let untracked = parse_clean_entries(&untracked_raw);
+        if !include_ignored {
+            return Ok(untracked
+                .into_iter()
+                .map(|(path, directory)| CleanEntry {
+                    path,
+                    ignored: false,
+                    directory,
+                })
+                .collect());
+        }
+        let untracked_set: std::collections::HashSet<String> =
+            untracked.iter().map(|(path, _)| path.clone()).collect();
+        let all_raw = self.bytes(&["-c", "core.quotepath=false", "clean", "-fdxn"]).await?;
+        Ok(parse_clean_entries(&all_raw)
+            .into_iter()
+            .map(|(path, directory)| {
+                let ignored = !untracked_set.contains(&path);
+                CleanEntry {
+                    path,
+                    ignored,
+                    directory,
+                }
+            })
+            .collect())
+    }
+
+    pub async fn execute_clean(&self, paths: Vec<String>) -> Result<usize, String> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        if paths.len() > 2000 {
+            return Err("单次清理条目过多，请分批处理".into());
+        }
+        let mut cleaned = 0usize;
+        for raw_path in paths {
+            let trimmed = raw_path.trim_end_matches('/');
+            validate_path(trimmed)?;
+            let target = self.root.join(trimmed);
+            if let Ok(resolved) = target.canonicalize() {
+                if !resolved.starts_with(&self.root) || resolved == self.root {
+                    return Err(format!("拒绝清理仓库外路径：{trimmed}"));
+                }
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&target) else {
+                continue;
+            };
+            if meta.file_type().is_dir() {
+                std::fs::remove_dir_all(&target).map_err(|e| format!("清理目录 {trimmed} 失败：{e}"))?;
+            } else {
+                #[cfg(windows)]
+                if meta.permissions().readonly() {
+                    let mut perms = meta.permissions();
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(&target, perms);
+                }
+                std::fs::remove_file(&target).map_err(|e| format!("清理文件 {trimmed} 失败：{e}"))?;
+            }
+            cleaned += 1;
+        }
+        Ok(cleaned)
+    }
+
+    pub async fn remote_prune(&self, remote: &str) -> Result<String, String> {
+        let remote = remote.trim();
+        if remote.is_empty()
+            || remote.starts_with('-')
+            || remote.contains('/')
+            || remote.contains('\\')
+            || remote.contains('\0')
+            || remote.contains(char::is_whitespace)
+        {
+            return Err("远端名称无效".into());
+        }
+        let out = self.bytes(&["remote", "prune", "--", remote]).await?;
+        let text = String::from_utf8_lossy(&out).trim().to_owned();
+        Ok(if text.is_empty() {
+            format!("远端 {remote} 无失效跟踪分支")
+        } else {
+            text
+        })
+    }
+
+    pub async fn run_gc(&self, aggressive: bool) -> Result<String, String> {
+        let args: &[&str] = if aggressive {
+            &["gc", "--aggressive", "--prune=now"]
+        } else {
+            &["gc"]
+        };
+        let out = self.execute(args, None).await?.checked()?;
+        let text = String::from_utf8_lossy(&out).trim().to_owned();
+        Ok(if text.is_empty() {
+            "仓库压缩维护完成".into()
+        } else {
+            text
+        })
+    }
+
+    pub async fn lfs_status(&self) -> Result<LfsStatus, String> {
+        let version_out = self.execute(&["lfs", "version"], None).await.ok();
+        let (available, version) = match version_out {
+            Some(out) if out.code == 0 => (
+                true,
+                String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+            ),
+            _ => (false, String::new()),
+        };
+        let tracked_patterns = std::fs::read_to_string(self.root.join(".gitattributes"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') || !trimmed.contains("filter=lfs")
+                {
+                    return None;
+                }
+                trimmed.split_whitespace().next().map(str::to_owned)
+            })
+            .collect();
+        let files = if available {
+            self.execute(&["lfs", "ls-files", "-n"], None)
+                .await
+                .ok()
+                .filter(|out| out.code == 0)
+                .map(|out| {
+                    String::from_utf8_lossy(&out.stdout)
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .take(500)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Ok(LfsStatus {
+            available,
+            version,
+            tracked_patterns,
+            files,
+        })
+    }
+
+    pub async fn lfs_action(&self, action: &str) -> Result<String, String> {
+        let args: &[&str] = match action {
+            "pull" => &["lfs", "pull"],
+            "fetch" => &["lfs", "fetch"],
+            "prune" => &["lfs", "prune"],
+            _ => return Err("不支持的 Git LFS 操作".into()),
+        };
+        let out = self.execute(args, None).await?.checked()?;
+        let text = String::from_utf8_lossy(&out).trim().to_owned();
+        Ok(if text.is_empty() {
+            format!("git lfs {action} 已完成")
+        } else {
+            text
+        })
+    }
+
     pub async fn bisect_status(&self) -> Result<BisectStatus, String> {
         let git_dir = self.git_dir().await?;
         let start = std::fs::read_to_string(git_dir.join("BISECT_START"))
@@ -707,7 +902,7 @@ impl Git {
 
     pub async fn details(&self, revision: &str) -> Result<CommitDetails, String> {
         validate_hash(revision)?;
-        let format = format!("--format={LOG_FORMAT}%b%x00");
+        let format = format!("--format={LOG_FORMAT}%b%x00%G?%x00%GS%x00");
         let (bytes, changes) = tokio::try_join!(
             async { self.bytes(&["show", "--no-patch", &format, revision, "--"]).await },
             async {
@@ -731,10 +926,14 @@ impl Git {
         let fields: Vec<_> = data.split('\0').collect();
         let commit = parse_commit(&fields)?;
         let body = fields.get(7).unwrap_or(&"").to_string();
+        let signature_status = fields.get(8).unwrap_or(&"").trim().to_string();
+        let signature_signer = fields.get(9).unwrap_or(&"").trim().to_string();
         Ok(CommitDetails {
             commit,
             body,
             changes: parse_name_status(&changes)?,
+            signature_status,
+            signature_signer,
         })
     }
 
@@ -757,10 +956,17 @@ impl Git {
             return Err("历史文件比较不使用暂存区范围".into());
         }
         let preferred = request.encoding.as_deref();
+        let image_mime = image_mime_for_path(&request.path);
+        let mut before_image_source: Option<(Option<String>, String, bool)> = None;
+        let mut after_image_source: Option<(Option<String>, String, bool)> = None;
         let (before, after) = if let Some(before_revision) = request.before_revision {
             validate_hash(&before_revision)?;
             if let Some(revision) = &request.revision {
                 validate_hash(revision)?;
+            }
+            if image_mime.is_some() {
+                before_image_source = Some((Some(before_revision.clone()), old_path.to_owned(), false));
+                after_image_source = Some((request.revision.clone(), request.path.clone(), false));
             }
             tokio::try_join!(
                 self.blob_snapshot_with_encoding(Some(&before_revision), old_path, allow_large, preferred),
@@ -784,6 +990,10 @@ impl Git {
             if let Some(parent) = parent {
                 validate_hash(parent)?;
             }
+            if image_mime.is_some() {
+                before_image_source = parent.map(|p| (Some(p.to_owned()), old_path.to_owned(), false));
+                after_image_source = Some((Some(revision.clone()), request.path.clone(), false));
+            }
             tokio::try_join!(
                 async {
                     if let Some(parent) = parent {
@@ -795,6 +1005,23 @@ impl Git {
                 self.blob_snapshot_with_encoding(Some(&revision), &request.path, allow_large, preferred),
             )?
         } else {
+            let head_for_image = if image_mime.is_some() && !matches!(request.area, Some(DiffArea::Unstaged)) {
+                self.head().await?
+            } else {
+                None
+            };
+            if image_mime.is_some() {
+                before_image_source = if matches!(request.area, Some(DiffArea::Unstaged)) {
+                    Some((None, request.path.clone(), true))
+                } else {
+                    head_for_image.clone().map(|h| (Some(h), old_path.to_owned(), false))
+                };
+                after_image_source = if matches!(request.area, Some(DiffArea::Staged)) {
+                    Some((None, request.path.clone(), true))
+                } else {
+                    Some((None, request.path.clone(), false))
+                };
+            }
             tokio::try_join!(
                 async {
                     if matches!(request.area, Some(DiffArea::Unstaged)) {
@@ -841,6 +1068,40 @@ impl Git {
             "文件超过 10 MiB 或 200,000 行，请使用外部工具处理"
         }
         .into();
+        let image = if let Some(mime) = image_mime {
+            let (before_raw, after_raw) = tokio::join!(
+                async {
+                    match before_image_source {
+                        Some((rev, path, is_index)) => self.read_raw_image_bytes(rev.as_deref(), &path, is_index).await,
+                        None => None,
+                    }
+                },
+                async {
+                    match after_image_source {
+                        Some((rev, path, is_index)) => self.read_raw_image_bytes(rev.as_deref(), &path, is_index).await,
+                        None => None,
+                    }
+                },
+            );
+            if before_raw.is_some() || after_raw.is_some() {
+                use base64::Engine as _;
+                let before_bytes = before_raw.as_ref().map_or(0, Vec::len);
+                let after_bytes = after_raw.as_ref().map_or(0, Vec::len);
+                Some(ImageDiff {
+                    mime: mime.into(),
+                    before_data_url: before_raw
+                        .map(|b| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b))),
+                    after_data_url: after_raw
+                        .map(|b| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b))),
+                    before_bytes,
+                    after_bytes,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok(FileDiff {
             before: if binary || too_large {
                 String::new()
@@ -859,7 +1120,39 @@ impl Git {
             can_load,
             large,
             reason,
+            image,
         })
+    }
+
+    async fn read_raw_image_bytes(
+        &self,
+        revision: Option<&str>,
+        path: &str,
+        from_index: bool,
+    ) -> Option<Vec<u8>> {
+        const MAX_IMAGE_DIFF: usize = 5 * 1024 * 1024;
+        if let Some(rev) = revision {
+            let spec = format!("{rev}:{path}");
+            let out = self.execute(&["cat-file", "-p", &spec], None).await.ok()?;
+            if out.code == 0 && !out.stdout.is_empty() && out.stdout.len() <= MAX_IMAGE_DIFF {
+                return Some(out.stdout);
+            }
+            return None;
+        }
+        if from_index {
+            let spec = format!(":{path}");
+            let out = self.execute(&["cat-file", "-p", &spec], None).await.ok()?;
+            if out.code == 0 && !out.stdout.is_empty() && out.stdout.len() <= MAX_IMAGE_DIFF {
+                return Some(out.stdout);
+            }
+            return None;
+        }
+        let target = self.root.join(path);
+        let meta = std::fs::symlink_metadata(&target).ok()?;
+        if !meta.file_type().is_file() || meta.len() == 0 || meta.len() as usize > MAX_IMAGE_DIFF {
+            return None;
+        }
+        std::fs::read(&target).ok()
     }
 
     #[cfg(test)]
@@ -1038,7 +1331,7 @@ impl Git {
 
     #[cfg(test)]
     pub async fn commit(&self, message: &str) -> Result<String, String> {
-        self.commit_with_options(message, false, false).await
+        self.commit_with_options(message, false, false, false, false).await
     }
 
     pub async fn commit_with_options(
@@ -1046,31 +1339,102 @@ impl Git {
         message: &str,
         no_verify: bool,
         signoff: bool,
+        gpg_sign: bool,
+        amend: bool,
     ) -> Result<String, String> {
         if message.trim().is_empty() || message.len() > MAX_FILE {
             return Err("Enter a commit message of at most 1 MiB.".into());
         }
-        let staged = self
-            .execute(&["diff", "--cached", "--quiet", "--exit-code"], None)
-            .await?;
-        if staged.code == 0 {
-            return Err("Stage changes before committing.".into());
-        }
-        if staged.code != 1 {
-            staged.checked()?;
+        if amend {
+            if self.head().await?.is_none() {
+                return Err("当前仓库尚无提交，无法 Amend。".into());
+            }
+        } else {
+            let staged = self
+                .execute(&["diff", "--cached", "--quiet", "--exit-code"], None)
+                .await?;
+            if staged.code == 0 {
+                return Err("Stage changes before committing.".into());
+            }
+            if staged.code != 1 {
+                staged.checked()?;
+            }
         }
         let mut args = vec!["commit", "-F", "-"];
+        if amend {
+            args.push("--amend");
+        }
         if no_verify {
             args.push("--no-verify");
         }
         if signoff {
             args.push("--signoff");
         }
+        if gpg_sign {
+            args.push("-S");
+        }
         let result = self
             .execute(&args, Some(message.as_bytes()))
             .await?
             .checked()?;
         Ok(String::from_utf8_lossy(&result).trim().into())
+    }
+
+    pub async fn read_commit_template(&self) -> Result<String, String> {
+        let out = self
+            .execute(&["config", "--path", "--get", "commit.template"], None)
+            .await?;
+        if out.code != 0 {
+            return Ok(String::new());
+        }
+        let raw_path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if raw_path.is_empty() {
+            return Ok(String::new());
+        }
+        let path = std::path::PathBuf::from(&raw_path);
+        let resolved = if path.is_absolute() {
+            path
+        } else {
+            self.root.join(path)
+        };
+        let Ok(meta) = std::fs::metadata(&resolved) else {
+            return Ok(String::new());
+        };
+        if !meta.is_file() || meta.len() > 64 * 1024 {
+            return Ok(String::new());
+        }
+        Ok(std::fs::read_to_string(&resolved).unwrap_or_default())
+    }
+
+    pub async fn last_commit_message(&self) -> Result<String, String> {
+        if self.head().await?.is_none() {
+            return Ok(String::new());
+        }
+        let out = self
+            .execute(&["log", "-1", "--format=%B", "HEAD"], None)
+            .await?
+            .checked()?;
+        Ok(String::from_utf8_lossy(&out).trim_end().to_owned())
+    }
+
+    pub async fn undo_last_commit(&self) -> Result<String, String> {
+        let repo = self.repository().await?;
+        if repo.operation != "none" {
+            return Err("当前仓库正处于合并或变基等操作中，无法撤销上次提交".into());
+        }
+        let Some(head) = repo.head else {
+            return Err("当前仓库尚无提交可撤销".into());
+        };
+        let ancestry = self
+            .text(&["rev-list", "--parents", "--max-count=1", &head, "--"])
+            .await?;
+        let parents: Vec<_> = ancestry.split_whitespace().skip(1).collect();
+        if parents.is_empty() {
+            self.bytes(&["update-ref", "-d", "HEAD"]).await?;
+        } else {
+            self.bytes(&["reset", "--soft", "HEAD~1"]).await?;
+        }
+        Ok(head)
     }
 
     async fn read_config_scope(&self, scope: &str) -> GitConfigValues {
@@ -1408,6 +1772,45 @@ fn should_emit_console(args: &[&str]) -> bool {
             | ("config", Some("--get" | "--bool" | "--get-regexp" | "--null"))
             | ("remote", None | Some("-v" | "get-url"))
     )
+}
+
+fn image_mime_for_path(path: &str) -> Option<&'static str> {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())?;
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+fn parse_clean_entries(bytes: &[u8]) -> Vec<(String, bool)> {
+    let text = String::from_utf8_lossy(bytes);
+    text.lines()
+        .filter_map(|entry| {
+            let trimmed = entry.trim();
+            let raw = trimmed
+                .strip_prefix("Would remove ")
+                .or_else(|| trimmed.strip_prefix("Would skip repository "))
+                .unwrap_or("");
+            if raw.is_empty() {
+                return None;
+            }
+            let is_dir = raw.ends_with('/');
+            let clean = raw.trim_end_matches('/').to_owned();
+            if clean.is_empty() || validate_path(&clean).is_err() {
+                return None;
+            }
+            Some((clean, is_dir))
+        })
+        .collect()
 }
 
 type ParsedStatusV2 = (Option<String>, Option<String>, Vec<Change>);

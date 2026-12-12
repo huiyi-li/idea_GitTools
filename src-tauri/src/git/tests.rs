@@ -727,7 +727,7 @@ async fn git_config_commit_options_and_restore_from_revision() {
 
     fs::write(dir.path().join("doc.txt"), "v1\n").unwrap();
     git.stage(vec!["doc.txt".into()], false).await.unwrap();
-    git.commit_with_options("first commit", false, true)
+    git.commit_with_options("first commit", false, true, false, false)
         .await
         .unwrap();
     let first_head = git.repository().await.unwrap().head.unwrap();
@@ -736,7 +736,7 @@ async fn git_config_commit_options_and_restore_from_revision() {
 
     fs::write(dir.path().join("doc.txt"), "v2\n").unwrap();
     git.stage(vec!["doc.txt".into()], false).await.unwrap();
-    git.commit_with_options("second commit", true, false)
+    git.commit_with_options("second commit", true, false, false, false)
         .await
         .unwrap();
     assert_eq!(fs::read_to_string(dir.path().join("doc.txt")).unwrap(), "v2\n");
@@ -769,4 +769,69 @@ async fn status_reports_lightweight_tags_and_remotes() {
     let status = git.status().await.unwrap();
     assert!(status.tags.iter().any(|t| t.name == "v0.1.0"));
     assert!(status.remotes.iter().any(|r| r.name == "origin" && r.url == "https://example.com/demo.git"));
+}
+
+#[tokio::test]
+async fn image_diff_template_amend_undo_clean_gc_and_lfs_work() {
+    let dir = fixture();
+    let git = open(&dir).await;
+
+    // 1. Commit template
+    let tpl_path = dir.path().join(".gitmessage");
+    fs::write(&tpl_path, "feat: template header\n\nBody\n").unwrap();
+    run(dir.path(), &["config", "--local", "commit.template", ".gitmessage"]);
+    assert!(git.read_commit_template().await.unwrap().contains("feat: template header"));
+
+    // 2. Image diff (PNG binary)
+    let png_v1: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDRv1";
+    let png_v2: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDRv22";
+    fs::write(dir.path().join("logo.png"), png_v1).unwrap();
+    git.stage(vec!["logo.png".into()], false).await.unwrap();
+    git.commit("add logo").await.unwrap();
+    fs::write(dir.path().join("logo.png"), png_v2).unwrap();
+    let diff = git.diff(request("logo.png")).await.unwrap();
+    assert!(diff.binary);
+    let img = diff.image.expect("image diff should be populated");
+    assert_eq!(img.mime, "image/png");
+    assert_eq!(img.before_bytes, png_v1.len());
+    assert_eq!(img.after_bytes, png_v2.len());
+    assert!(img.before_data_url.as_deref().unwrap().starts_with("data:image/png;base64,"));
+    assert!(img.after_data_url.as_deref().unwrap().starts_with("data:image/png;base64,"));
+
+    // 3. Inline amend + last_commit_message + undo_last_commit
+    git.stage(vec!["logo.png".into()], false).await.unwrap();
+    git.commit_with_options("updated logo", false, false, false, false)
+        .await
+        .unwrap();
+    git.commit_with_options("amended logo", false, false, false, true)
+        .await
+        .unwrap();
+    assert_eq!(git.last_commit_message().await.unwrap(), "amended logo");
+    let head_details = git.details(&git.repository().await.unwrap().head.unwrap()).await.unwrap();
+    assert_eq!(head_details.signature_status, "N");
+
+    git.undo_last_commit().await.unwrap();
+    assert_eq!(git.last_commit_message().await.unwrap(), "add logo");
+    // Undone commit changes remain staged
+    let status = git.status().await.unwrap();
+    assert!(status.changes.iter().any(|c| c.path == "logo.png" && c.index == 'M'));
+
+    // 4. Preview & execute clean (untracked + ignored)
+    fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
+    fs::write(dir.path().join("scratch.tmp"), "temp").unwrap();
+    fs::write(dir.path().join("debug.log"), "ignored").unwrap();
+    let untracked = git.preview_clean(false).await.unwrap();
+    assert!(untracked.iter().any(|e| e.path == "scratch.tmp" && !e.ignored));
+    assert!(!untracked.iter().any(|e| e.path == "debug.log"));
+    let all_clean = git.preview_clean(true).await.unwrap();
+    assert!(all_clean.iter().any(|e| e.path == "debug.log" && e.ignored));
+    let removed = git.execute_clean(vec!["scratch.tmp".into(), "debug.log".into()]).await.unwrap();
+    assert_eq!(removed, 2);
+    assert!(!dir.path().join("scratch.tmp").exists());
+    assert!(!dir.path().join("debug.log").exists());
+
+    // 5. GC & LFS status
+    assert!(!git.run_gc(false).await.unwrap().is_empty());
+    let lfs = git.lfs_status().await.unwrap();
+    assert!(lfs.tracked_patterns.is_empty());
 }

@@ -90,6 +90,46 @@ impl Git {
         })
     }
 
+    pub(crate) async fn compare_revisions(
+        &self,
+        base: &str,
+        target: &str,
+    ) -> Result<BranchComparison, String> {
+        validate_hash(base)?;
+        validate_hash(target)?;
+        let range = format!("{base}...{target}");
+        let diff_args = [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-status",
+            "-z",
+            "-M",
+            base,
+            target,
+            "--",
+        ];
+        let count_args = ["rev-list", "--left-right", "--count", &range, "--"];
+        let (changes, counts) = tokio::try_join!(self.bytes(&diff_args), self.text(&count_args))?;
+        let counts = counts
+            .split_whitespace()
+            .map(str::parse::<usize>)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "无法读取提交差异数量")?;
+        if counts.len() != 2 {
+            return Err("无法读取提交差异数量".into());
+        }
+        Ok(BranchComparison {
+            base_name: base[..base.len().min(8)].to_owned(),
+            base: base.to_owned(),
+            target: target.to_owned(),
+            target_name: target[..target.len().min(8)].to_owned(),
+            base_only: counts[0],
+            target_only: counts[1],
+            changes: parse_name_status(&changes)?,
+        })
+    }
+
     pub(crate) async fn start_history(&self, request: HistoryRequest) -> Result<String, String> {
         validate_hash(&request.expected_head)?;
         validate_hash(&request.target_hash)?;

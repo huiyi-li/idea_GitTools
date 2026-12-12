@@ -171,6 +171,58 @@ async fn update_submodules(root: String, paths: Vec<String>, state: State<'_, Ap
 }
 
 #[tauri::command]
+async fn add_submodule(root: String, url: String, path: String, state: State<'_, AppState>) -> Result<(), String> {
+    let (_write, git) = state.write_git(&root).await?;
+    git.add_submodule(&url, &path).await
+}
+
+#[tauri::command]
+async fn sync_submodules(root: String, state: State<'_, AppState>) -> Result<(), String> {
+    let (_write, git) = state.write_git(&root).await?;
+    git.sync_submodules().await
+}
+
+#[tauri::command]
+async fn deinit_submodule(root: String, path: String, force: Option<bool>, state: State<'_, AppState>) -> Result<(), String> {
+    let (_write, git) = state.write_git(&root).await?;
+    git.deinit_submodule(&path, force.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn preview_clean(root: String, include_ignored: Option<bool>, state: State<'_, AppState>) -> Result<Vec<CleanEntry>, String> {
+    state.read_git(&root).await?.preview_clean(include_ignored.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn execute_clean(root: String, paths: Vec<String>, state: State<'_, AppState>) -> Result<usize, String> {
+    let (_write, git) = state.write_git(&root).await?;
+    git.execute_clean(paths).await
+}
+
+#[tauri::command]
+async fn remote_prune(root: String, remote: String, state: State<'_, AppState>) -> Result<String, String> {
+    let (_write, git) = state.write_git(&root).await?;
+    git.remote_prune(&remote).await
+}
+
+#[tauri::command]
+async fn run_git_gc(root: String, aggressive: Option<bool>, state: State<'_, AppState>) -> Result<String, String> {
+    let (_write, git) = state.write_git(&root).await?;
+    git.run_gc(aggressive.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn lfs_status(root: String, state: State<'_, AppState>) -> Result<LfsStatus, String> {
+    state.read_git(&root).await?.lfs_status().await
+}
+
+#[tauri::command]
+async fn lfs_action(root: String, action: String, state: State<'_, AppState>) -> Result<String, String> {
+    let (_write, git) = state.write_git(&root).await?;
+    git.lfs_action(&action).await
+}
+
+#[tauri::command]
 async fn bisect_status(root: String, state: State<'_, AppState>) -> Result<BisectStatus, String> {
     state.read_git(&root).await?.bisect_status().await
 }
@@ -823,6 +875,8 @@ async fn create_commit(
     message: String,
     no_verify: Option<bool>,
     signoff: Option<bool>,
+    gpg_sign: Option<bool>,
+    amend: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let (_write, git) = state.write_git(&root).await?;
@@ -830,8 +884,26 @@ async fn create_commit(
         &message,
         no_verify.unwrap_or(false),
         signoff.unwrap_or(false),
+        gpg_sign.unwrap_or(false),
+        amend.unwrap_or(false),
     )
     .await
+}
+
+#[tauri::command]
+async fn read_commit_template(root: String, state: State<'_, AppState>) -> Result<String, String> {
+    state.read_git(&root).await?.read_commit_template().await
+}
+
+#[tauri::command]
+async fn last_commit_message(root: String, state: State<'_, AppState>) -> Result<String, String> {
+    state.read_git(&root).await?.last_commit_message().await
+}
+
+#[tauri::command]
+async fn undo_last_commit(root: String, state: State<'_, AppState>) -> Result<String, String> {
+    let (_write, git) = state.write_git(&root).await?;
+    git.undo_last_commit().await
 }
 
 #[tauri::command]
@@ -1008,6 +1080,16 @@ async fn compare_branch(
     state: State<'_, AppState>,
 ) -> Result<BranchComparison, String> {
     state.read_git(&root).await?.compare_branch(&branch).await
+}
+
+#[tauri::command]
+async fn compare_revisions(
+    root: String,
+    base: String,
+    target: String,
+    state: State<'_, AppState>,
+) -> Result<BranchComparison, String> {
+    state.read_git(&root).await?.compare_revisions(&base, &target).await
 }
 
 #[tauri::command]
@@ -1580,6 +1662,15 @@ pub fn run() {
             git_diagnostics,
             submodules,
             update_submodules,
+            add_submodule,
+            sync_submodules,
+            deinit_submodule,
+            preview_clean,
+            execute_clean,
+            remote_prune,
+            run_git_gc,
+            lfs_status,
+            lfs_action,
             bisect_status,
             bisect_start,
             bisect_step,
@@ -1610,6 +1701,9 @@ pub fn run() {
             preview_discard,
             discard_changes,
             create_commit,
+            read_commit_template,
+            last_commit_message,
+            undo_last_commit,
             open_in_terminal,
             init_repository,
             read_git_config,
@@ -1632,6 +1726,7 @@ pub fn run() {
             create_worktree_patch,
             apply_worktree_patch,
             compare_branch,
+            compare_revisions,
             start_history,
             preview_navigation,
             execute_navigation,

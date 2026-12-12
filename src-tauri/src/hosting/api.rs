@@ -752,6 +752,7 @@ impl Api {
             can_load: false,
             large: too_large,
             reason: "远程文件超过 API 内容加载限制，可克隆仓库后在本地查看".into(),
+            image: None,
         })
     }
 

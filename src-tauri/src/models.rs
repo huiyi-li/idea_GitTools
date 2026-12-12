@@ -164,10 +164,40 @@ pub struct LogPage {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CommitDetails {
     pub commit: Commit,
     pub body: String,
     pub changes: Vec<Change>,
+    pub signature_status: String,
+    pub signature_signer: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageDiff {
+    pub mime: String,
+    pub before_data_url: Option<String>,
+    pub after_data_url: Option<String>,
+    pub before_bytes: usize,
+    pub after_bytes: usize,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanEntry {
+    pub path: String,
+    pub ignored: bool,
+    pub directory: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LfsStatus {
+    pub available: bool,
+    pub version: String,
+    pub tracked_patterns: Vec<String>,
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -202,4 +232,6 @@ pub struct FileDiff {
     pub can_load: bool,
     pub large: bool,
     pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageDiff>,
 }
