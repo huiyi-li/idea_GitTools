@@ -1020,12 +1020,15 @@ export function DiffEditors({
               onKeyDown={(event) => {
                 if (event.key === 'Enter') {
                   event.preventDefault();
+                  const targetLine = Number(event.currentTarget.value) || Number(jumpLineInput) || 1;
                   const rightView = views.current[1];
                   if (rightView) {
-                    jumpToEditorLine(
-                      rightView,
-                      Number(event.currentTarget.value) || Number(jumpLineInput) || 1,
-                    );
+                    jumpToEditorLine(rightView, targetLine);
+                  } else {
+                    requestAnimationFrame(() => {
+                      const mounted = views.current[1];
+                      if (mounted) jumpToEditorLine(mounted, targetLine);
+                    });
                   }
                 }
               }}

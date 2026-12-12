@@ -361,8 +361,10 @@ test('worktree diff supports lightweight editing, word highlights, revert and at
       />,
       root,
     );
-    await waitFor(() =>
-      [...root.querySelectorAll('label')].some((node) => node.textContent?.includes('轻量编辑')),
+    await waitFor(
+      () =>
+        root.querySelectorAll('.cm-editor').length === 2 &&
+        [...root.querySelectorAll('label')].some((node) => node.textContent?.includes('轻量编辑')),
     );
     // Jump preview cursor to line 2 before enabling lightweight edit, and verify cursor position badge & preservation
     const jumpInput = root.querySelector<HTMLInputElement>('[aria-label="跳转到工作区行号"]')!;
