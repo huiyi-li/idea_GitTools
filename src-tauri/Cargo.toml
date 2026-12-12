@@ -19,6 +19,10 @@ test = false
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+# Must be enabled for release builds so Tauri embeds ../dist instead of connecting to devUrl.
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"

@@ -68,9 +68,21 @@ try {
 
   console.log('1/3 构建前端资源...');
   await run('npm', ['run', 'build'], { env });
+  await access(join(root, 'dist', 'index.html'));
 
-  console.log('2/3 编译 Rust Release 二进制...');
-  await run('cargo', ['build', '--release', '--manifest-path', join(tauriDir, 'Cargo.toml')], { env });
+  console.log('2/3 编译 Rust Release 二进制（启用 custom-protocol 嵌入静态资源）...');
+  await run(
+    'cargo',
+    [
+      'build',
+      '--release',
+      '--features',
+      'custom-protocol',
+      '--manifest-path',
+      join(tauriDir, 'Cargo.toml'),
+    ],
+    { env },
+  );
 
   console.log('3/3 使用 cargo-packager 一键打包 MSI 和 EXE 安装包...');
   const hasFormatsArg = extraArgs.some((arg) => arg === '-f' || arg === '--formats' || arg.startsWith('--formats='));

@@ -1,3 +1,8 @@
+#[cfg(all(not(debug_assertions), not(feature = "custom-protocol")))]
+compile_error!(
+    "Release builds MUST enable `--features custom-protocol` so Tauri serves embedded ../dist instead of devUrl."
+);
+
 mod git;
 mod hosting;
 mod models;
