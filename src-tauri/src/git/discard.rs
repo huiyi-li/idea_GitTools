@@ -324,24 +324,6 @@ impl Git {
                 }
             }
             if !restore.is_empty() {
-                let mut args = vec!["--literal-pathspecs", "restore", "--worktree"];
-                let head = self.head().await?;
-                let source;
-                if fresh.mode == DiscardMode::All {
-                    source = match head {
-                        Some(head) => head,
-                        None => self
-                            .execute(&["hash-object", "-t", "tree", "-w", "--stdin"], Some(&[]))
-                            .await?
-                            .checked()
-                            .and_then(|bytes| {
-                                String::from_utf8(bytes)
-                                    .map(|value| value.trim().to_owned())
-                                    .map_err(|error| error.to_string())
-                            })?,
-                    };
-                    args.extend(["--staged", "--source", &source]);
-                }
                 if !index_path.exists() {
                     self.execute_with_env(
                         &["read-tree", "--empty"],
@@ -355,14 +337,48 @@ impl Git {
                     .iter()
                     .flat_map(|path| format!("{path}\0").into_bytes())
                     .collect::<Vec<_>>();
-                args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
-                self.execute_with_env(
-                    &args,
-                    Some(&pathspec),
-                    &[("GIT_INDEX_FILE", transaction.temporary_path())],
-                )
-                .await?
-                .checked()?;
+                if fresh.mode == DiscardMode::All {
+                    let head = self.head().await?;
+                    let source = match head {
+                        Some(head) => head,
+                        None => self
+                            .execute(&["hash-object", "-t", "tree", "-w", "--stdin"], Some(&[]))
+                            .await?
+                            .checked()
+                            .and_then(|bytes| {
+                                String::from_utf8(bytes)
+                                    .map(|value| value.trim().to_owned())
+                                    .map_err(|error| error.to_string())
+                            })?,
+                    };
+                    self.execute_with_env(
+                        &[
+                            "--literal-pathspecs",
+                            "restore",
+                            "--worktree",
+                            "--staged",
+                            "--source",
+                            &source,
+                            "--pathspec-from-file=-",
+                            "--pathspec-file-nul",
+                        ],
+                        Some(&pathspec),
+                        &[("GIT_INDEX_FILE", transaction.temporary_path())],
+                    )
+                    .await?
+                    .checked()?;
+                } else {
+                    // Use `checkout-index --force` for Unstaged restores so copying the index
+                    // into `IndexTransaction` cannot defeat Git's racy-git stat check when a file
+                    // is modified with the same byte length within the same mtime tick.
+                    self.execute_with_env(
+                        &["checkout-index", "--force", "--stdin", "-z"],
+                        Some(&pathspec),
+                        &[("GIT_INDEX_FILE", transaction.temporary_path())],
+                    )
+                    .await?
+                    .checked()?;
+                }
             }
             for file in &fresh.files {
                 if file.delete && !restore.iter().any(|path| path == &file.path) {
