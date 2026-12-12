@@ -683,13 +683,150 @@ async fn discard_changes(
 }
 
 #[tauri::command]
+async fn open_in_terminal(root: String, state: State<'_, AppState>) -> Result<(), String> {
+    let dir = normalize_os_path(&state.read_git(&root).await?.root);
+    let dir_text = dir.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    {
+        let mut wt = tokio::process::Command::new("wt.exe");
+        wt.args(["-d", &dir_text]);
+        if wt.spawn().is_ok() {
+            return Ok(());
+        }
+        let escaped = dir_text.replace('\'', "''");
+        let mut ps = tokio::process::Command::new("cmd.exe");
+        ps.args([
+            "/c",
+            "start",
+            "powershell.exe",
+            "-NoExit",
+            "-Command",
+            &format!("Set-Location -LiteralPath '{escaped}'"),
+        ]);
+        ps.creation_flags(0x08000000);
+        ps.spawn()
+            .map_err(|e| format!("打开系统终端失败：{e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        tokio::process::Command::new("open")
+            .args(["-a", "Terminal", &dir_text])
+            .spawn()
+            .map_err(|e| format!("打开系统终端失败：{e}"))?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for (bin, args) in [
+            ("x-terminal-emulator", vec!["--working-directory", &dir_text]),
+            ("gnome-terminal", vec!["--working-directory", &dir_text]),
+            ("konsole", vec!["--workdir", &dir_text]),
+            ("kitty", vec!["--directory", &dir_text]),
+            ("alacritty", vec!["--working-directory", &dir_text]),
+        ] {
+            if tokio::process::Command::new(bin).args(&args).spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        Err("未找到可用的系统终端程序".into())
+    }
+}
+
+#[tauri::command]
+async fn init_repository(
+    path: String,
+    default_branch: Option<String>,
+) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("请选择要初始化的目录".into());
+    }
+    let dir = std::path::PathBuf::from(trimmed);
+    if !dir.is_dir() {
+        return Err("目标目录不存在".into());
+    }
+    if dir.join(".git").exists() {
+        return Err("该目录已经是 Git 仓库，请直接打开".into());
+    }
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.current_dir(&dir);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let branch = default_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(branch_name) = branch {
+        if branch_name.starts_with('-') || branch_name.len() > 256 {
+            return Err("默认分支名称无效".into());
+        }
+        cmd.args(["init", "-b", branch_name]);
+    } else {
+        cmd.arg("init");
+    }
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| format!("无法执行 git init：{e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if stderr.is_empty() {
+            "初始化 Git 仓库失败".into()
+        } else {
+            stderr
+        });
+    }
+    let canonical = dir.canonicalize().unwrap_or(dir);
+    Ok(git::git_path(&canonical))
+}
+
+#[tauri::command]
+async fn read_git_config(
+    root: String,
+    state: State<'_, AppState>,
+) -> Result<GitConfigSummary, String> {
+    state.read_git(&root).await?.read_git_config().await
+}
+
+#[tauri::command]
+async fn update_git_config(
+    root: String,
+    scope: String,
+    key: String,
+    value: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let (_write, git) = state.write_git(&root).await?;
+    git.update_git_config(&scope, &key, &value).await
+}
+
+#[tauri::command]
+async fn restore_file_from_revision(
+    root: String,
+    revision: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let (_write, git) = state.write_git(&root).await?;
+    git.restore_file_from_revision(&revision, &path).await
+}
+
+#[tauri::command]
 async fn create_commit(
     root: String,
     message: String,
+    no_verify: Option<bool>,
+    signoff: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let (_write, git) = state.write_git(&root).await?;
-    git.commit(&message).await
+    git.commit_with_options(
+        &message,
+        no_verify.unwrap_or(false),
+        signoff.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1468,6 +1605,11 @@ pub fn run() {
             preview_discard,
             discard_changes,
             create_commit,
+            open_in_terminal,
+            init_repository,
+            read_git_config,
+            update_git_config,
+            restore_file_from_revision,
             checkout_branch,
             create_branch,
             remote_action,

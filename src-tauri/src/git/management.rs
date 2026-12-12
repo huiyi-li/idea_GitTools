@@ -543,14 +543,16 @@ impl Git {
         self.bytes(&["check-ref-format", &reference]).await?;
         if request.action == "tag-create" {
             if request.message.trim().is_empty() {
-                return Err("请填写标签说明".into());
+                self.bytes(&["tag", "--", &request.name, &request.hash])
+                    .await?;
+            } else {
+                self.execute(
+                    &["tag", "-a", "-F", "-", "--", &request.name, &request.hash],
+                    Some(request.message.as_bytes()),
+                )
+                .await?
+                .checked()?;
             }
-            self.execute(
-                &["tag", "-a", "-F", "-", "--", &request.name, &request.hash],
-                Some(request.message.as_bytes()),
-            )
-            .await?
-            .checked()?;
             return Ok(());
         }
         let actual = self.text(&["rev-parse", "--verify", &reference]).await?;

@@ -710,3 +710,63 @@ async fn opens_linked_worktree_from_nested_directory() {
     assert_eq!(linked.status().await.unwrap().changes.len(), 1);
     assert!(git.status().await.unwrap().changes.is_empty());
 }
+
+#[tokio::test]
+async fn git_config_commit_options_and_restore_from_revision() {
+    let dir = fixture();
+    let git = open(&dir).await;
+    git.update_git_config("local", "user.name", "Config User")
+        .await
+        .unwrap();
+    git.update_git_config("local", "user.email", "cfg@example.com")
+        .await
+        .unwrap();
+    let cfg = git.read_git_config().await.unwrap();
+    assert_eq!(cfg.local.user_name, "Config User");
+    assert_eq!(cfg.local.user_email, "cfg@example.com");
+
+    fs::write(dir.path().join("doc.txt"), "v1\n").unwrap();
+    git.stage(vec!["doc.txt".into()], false).await.unwrap();
+    git.commit_with_options("first commit", false, true)
+        .await
+        .unwrap();
+    let first_head = git.repository().await.unwrap().head.unwrap();
+    let first_details = git.details(&first_head).await.unwrap();
+    assert!(first_details.body.contains("Signed-off-by: Config User <cfg@example.com>"));
+
+    fs::write(dir.path().join("doc.txt"), "v2\n").unwrap();
+    git.stage(vec!["doc.txt".into()], false).await.unwrap();
+    git.commit_with_options("second commit", true, false)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(dir.path().join("doc.txt")).unwrap(), "v2\n");
+
+    git.restore_file_from_revision(&first_head, "doc.txt")
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(dir.path().join("doc.txt")).unwrap(), "v1\n");
+}
+
+#[tokio::test]
+async fn status_reports_lightweight_tags_and_remotes() {
+    let dir = fixture();
+    let git = open(&dir).await;
+    fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
+    git.stage(vec!["a.txt".into()], false).await.unwrap();
+    git.commit("init").await.unwrap();
+    let head = git.repository().await.unwrap().head.unwrap();
+    git.edit_ref(crate::git::management::RefEdit {
+        action: "tag-create".into(),
+        name: "v0.1.0".into(),
+        new_name: String::new(),
+        hash: head,
+        message: String::new(),
+        force: false,
+    })
+    .await
+    .unwrap();
+    run(dir.path(), &["remote", "add", "origin", "https://example.com/demo.git"]);
+    let status = git.status().await.unwrap();
+    assert!(status.tags.iter().any(|t| t.name == "v0.1.0"));
+    assert!(status.remotes.iter().any(|r| r.name == "origin" && r.url == "https://example.com/demo.git"));
+}

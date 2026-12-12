@@ -582,7 +582,7 @@ impl Git {
     }
 
     pub async fn status(&self) -> Result<Status, String> {
-        let (git_dir, status_bytes, branch_data, stash_data) = tokio::try_join!(
+        let (git_dir, status_bytes, branch_data, stash_data, tag_data, remote_data) = tokio::try_join!(
             self.git_dir(),
             async {
                 self.bytes(&[
@@ -604,6 +604,16 @@ impl Git {
                 .await
             },
             async { self.text(&["stash", "list", "-z", "--format=%gd%x00%H%x00%gs"]).await },
+            async {
+                self.text(&[
+                    "for-each-ref",
+                    "--sort=-creatordate",
+                    "--format=%(refname:strip=2)%00%(objectname)%00%(subject)",
+                    "refs/tags",
+                ])
+                .await
+            },
+            async { self.text(&["remote", "-v"]).await },
         )?;
         let (head, branch, changes) = parse_status_v2(&status_bytes)?;
         let repository = Repository {
@@ -653,11 +663,41 @@ impl Git {
                 message: p[2].into(),
             })
             .collect();
+        let tags = tag_data
+            .lines()
+            .filter_map(|line| {
+                let fields: Vec<_> = line.splitn(3, '\0').collect();
+                (fields.len() == 3).then(|| TagSummary {
+                    name: fields[0].into(),
+                    hash: fields[1].into(),
+                    subject: fields[2].into(),
+                })
+            })
+            .collect();
+        let mut remotes: Vec<RemoteSummary> = Vec::new();
+        for line in remote_data.lines() {
+            let Some((name, rest)) = line.split_once('\t') else {
+                continue;
+            };
+            let url = rest
+                .strip_suffix(" (fetch)")
+                .or_else(|| rest.strip_suffix(" (push)"))
+                .unwrap_or(rest)
+                .trim();
+            if !remotes.iter().any(|r| r.name == name) {
+                remotes.push(RemoteSummary {
+                    name: name.into(),
+                    url: url.into(),
+                });
+            }
+        }
         Ok(Status {
             repository,
             changes,
             branches,
             stashes,
+            tags,
+            remotes,
         })
     }
 
@@ -992,7 +1032,17 @@ impl Git {
         Ok(())
     }
 
+    #[cfg(test)]
     pub async fn commit(&self, message: &str) -> Result<String, String> {
+        self.commit_with_options(message, false, false).await
+    }
+
+    pub async fn commit_with_options(
+        &self,
+        message: &str,
+        no_verify: bool,
+        signoff: bool,
+    ) -> Result<String, String> {
         if message.trim().is_empty() || message.len() > MAX_FILE {
             return Err("Enter a commit message of at most 1 MiB.".into());
         }
@@ -1005,11 +1055,98 @@ impl Git {
         if staged.code != 1 {
             staged.checked()?;
         }
+        let mut args = vec!["commit", "-F", "-"];
+        if no_verify {
+            args.push("--no-verify");
+        }
+        if signoff {
+            args.push("--signoff");
+        }
         let result = self
-            .execute(&["commit", "-F", "-"], Some(message.as_bytes()))
+            .execute(&args, Some(message.as_bytes()))
             .await?
             .checked()?;
         Ok(String::from_utf8_lossy(&result).trim().into())
+    }
+
+    async fn read_config_scope(&self, scope: &str) -> GitConfigValues {
+        let flag = if scope == "global" { "--global" } else { "--local" };
+        let output = self
+            .execute(&["config", flag, "--list", "-z"], None)
+            .await
+            .ok()
+            .filter(|o| o.code == 0)
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        let mut values = GitConfigValues::default();
+        for entry in output.split_terminator('\0') {
+            let Some((key, val)) = entry.split_once('\n') else {
+                continue;
+            };
+            match key {
+                "user.name" => values.user_name = val.to_owned(),
+                "user.email" => values.user_email = val.to_owned(),
+                "core.autocrlf" => values.autocrlf = val.to_owned(),
+                "pull.rebase" => values.pull_rebase = val.to_owned(),
+                _ => {}
+            }
+        }
+        values
+    }
+
+    pub async fn read_git_config(&self) -> Result<GitConfigSummary, String> {
+        let (local, global) = tokio::join!(
+            self.read_config_scope("local"),
+            self.read_config_scope("global"),
+        );
+        Ok(GitConfigSummary { local, global })
+    }
+
+    pub async fn update_git_config(
+        &self,
+        scope: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        let flag = match scope {
+            "local" => "--local",
+            "global" => "--global",
+            _ => return Err("无效的配置作用域".into()),
+        };
+        if !matches!(
+            key,
+            "user.name" | "user.email" | "core.autocrlf" | "pull.rebase"
+        ) {
+            return Err("不支持修改该配置项".into());
+        }
+        let trimmed = value.trim();
+        if trimmed.len() > 1024 {
+            return Err("配置值过长".into());
+        }
+        if trimmed.is_empty() {
+            let output = self
+                .execute(&["config", flag, "--unset-all", key], None)
+                .await?;
+            if output.code != 0 && output.code != 5 {
+                output.checked()?;
+            }
+        } else {
+            self.bytes(&["config", flag, key, trimmed]).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn restore_file_from_revision(
+        &self,
+        revision: &str,
+        path: &str,
+    ) -> Result<(), String> {
+        validate_hash(revision)?;
+        validate_path(path)?;
+        let _ = self.local_history_capture(path, "恢复历史版本前备份").await;
+        self.bytes(&["--literal-pathspecs", "checkout", revision, "--", path])
+            .await?;
+        Ok(())
     }
 
     pub async fn generate_commit_message(&self) -> Result<String, String> {

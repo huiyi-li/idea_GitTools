@@ -39,12 +39,43 @@ pub struct Stash {
     pub message: String,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct TagSummary {
+    pub name: String,
+    pub hash: String,
+    pub subject: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct RemoteSummary {
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitConfigValues {
+    pub user_name: String,
+    pub user_email: String,
+    pub autocrlf: String,
+    pub pull_rebase: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitConfigSummary {
+    pub local: GitConfigValues,
+    pub global: GitConfigValues,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Status {
     pub repository: Repository,
     pub changes: Vec<Change>,
     pub branches: Vec<Branch>,
     pub stashes: Vec<Stash>,
+    pub tags: Vec<TagSummary>,
+    pub remotes: Vec<RemoteSummary>,
 }
 
 #[derive(Clone, Debug, Serialize)]
