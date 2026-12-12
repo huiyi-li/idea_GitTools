@@ -19,9 +19,10 @@ use git::navigation::{
 use git::review::{CommitReview, WorktreeSnapshot};
 use git::Git;
 use models::*;
+use std::sync::Arc;
 use tauri::Manager;
 use tauri::State;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,14 +43,43 @@ struct MultiRepositoryBranchInfo {
     branches: Vec<String>,
 }
 
-// One active repository and one operation at a time. A queued request carries its
-// repository root, so switching repositories cannot redirect a pending write.
+// Active repository uses a RwLock so concurrent read IPCs never block each other
+// or stall behind long-running transfers; mutating operations and transfers serialize
+// via `write_lock`.
 #[derive(Default)]
-struct AppState(std::sync::Arc<Mutex<Option<Git>>>);
+struct AppState {
+    repo: Arc<RwLock<Option<Arc<Git>>>>,
+    write_lock: Arc<Mutex<()>>,
+}
 
-fn active<'a>(git: &'a Option<Git>, root: &str) -> Result<&'a Git, String> {
+impl AppState {
+    async fn read_git(&self, root: &str) -> Result<Arc<Git>, String> {
+        let guard = self.repo.read().await;
+        active(&guard, root).cloned()
+    }
+
+    async fn write_git(
+        &self,
+        root: &str,
+    ) -> Result<(tokio::sync::MutexGuard<'_, ()>, Arc<Git>), String> {
+        let write = self.write_lock.lock().await;
+        let git = self.read_git(root).await?;
+        Ok((write, git))
+    }
+
+    async fn write_lease(
+        &self,
+        root: &str,
+    ) -> Result<(tokio::sync::OwnedMutexGuard<()>, Arc<Git>), String> {
+        let lease = self.write_lock.clone().lock_owned().await;
+        let git = self.read_git(root).await?;
+        Ok((lease, git))
+    }
+}
+
+fn active<'a>(git: &'a Option<Arc<Git>>, root: &str) -> Result<&'a Arc<Git>, String> {
     git.as_ref()
-        .filter(|g| g.root_string() == root && g.root.join(".git").exists() && g.root.canonicalize().is_ok_and(|path| path == g.root))
+        .filter(|g| g.root_string() == root && g.root.join(".git").exists())
         .ok_or_else(|| "Repository changed. Refresh and retry the operation.".into())
 }
 
@@ -60,7 +90,6 @@ async fn open_repository(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Status, String> {
-    let mut current = state.0.lock().await;
     let mut git = if exact_root.unwrap_or(false) {
         Git::open_exact(&path, Some(app.clone())).await?
     } else {
@@ -74,7 +103,8 @@ async fn open_repository(
             format!("File watcher unavailable. Use F5 to refresh. {error}"),
         );
     }
-    *current = Some(git);
+    let mut current = state.repo.write().await;
+    *current = Some(Arc::new(git));
     Ok(status)
 }
 
@@ -85,7 +115,7 @@ async fn workspace_repository_summary(root: String) -> Result<workspace::Reposit
 
 #[tauri::command]
 async fn close_repository(root: String, state: State<'_, AppState>) -> Result<(), String> {
-    let mut current = state.0.lock().await;
+    let mut current = state.repo.write().await;
     if current.as_ref().is_none_or(|git| git.root_string() != root) {
         return Err("当前仓库已改变".into());
     }
@@ -116,42 +146,46 @@ fn open_release_page(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn repository_status(root: String, state: State<'_, AppState>) -> Result<Status, String> {
-    active(&*state.0.lock().await, &root)?.status().await
+    state.read_git(&root).await?.status().await
 }
 
 #[tauri::command]
 async fn git_diagnostics(root: String, state: State<'_, AppState>) -> Result<Diagnostics, String> {
-    active(&*state.0.lock().await, &root)?.diagnostics().await
+    state.read_git(&root).await?.diagnostics().await
 }
 
 #[tauri::command]
 async fn submodules(root: String, state: State<'_, AppState>) -> Result<Vec<SubmoduleStatus>, String> {
-    active(&*state.0.lock().await, &root)?.submodules().await
+    state.read_git(&root).await?.submodules().await
 }
 
 #[tauri::command]
 async fn update_submodules(root: String, paths: Vec<String>, state: State<'_, AppState>) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?.update_submodules(paths).await
+    let (_write, git) = state.write_git(&root).await?;
+    git.update_submodules(paths).await
 }
 
 #[tauri::command]
 async fn bisect_status(root: String, state: State<'_, AppState>) -> Result<BisectStatus, String> {
-    active(&*state.0.lock().await, &root)?.bisect_status().await
+    state.read_git(&root).await?.bisect_status().await
 }
 
 #[tauri::command]
 async fn bisect_start(root: String, bad: String, good: String, state: State<'_, AppState>) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?.bisect_start(&bad, &good).await
+    let (_write, git) = state.write_git(&root).await?;
+    git.bisect_start(&bad, &good).await
 }
 
 #[tauri::command]
 async fn bisect_step(root: String, action: String, state: State<'_, AppState>) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?.bisect_step(&action).await
+    let (_write, git) = state.write_git(&root).await?;
+    git.bisect_step(&action).await
 }
 
 #[tauri::command]
 async fn bisect_reset(root: String, state: State<'_, AppState>) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?.bisect_reset().await
+    let (_write, git) = state.write_git(&root).await?;
+    git.bisect_reset().await
 }
 
 #[tauri::command]
@@ -160,7 +194,7 @@ async fn read_log(
     query: LogQuery,
     state: State<'_, AppState>,
 ) -> Result<LogPage, String> {
-    active(&*state.0.lock().await, &root)?.log(query).await
+    state.read_git(&root).await?.log(query).await
 }
 
 #[tauri::command]
@@ -169,9 +203,7 @@ async fn commit_details(
     revision: String,
     state: State<'_, AppState>,
 ) -> Result<CommitDetails, String> {
-    active(&*state.0.lock().await, &root)?
-        .details(&revision)
-        .await
+    state.read_git(&root).await?.details(&revision).await
 }
 
 #[tauri::command]
@@ -179,7 +211,7 @@ async fn generate_commit_message(
     root: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    active(&*state.0.lock().await, &root)?.generate_commit_message().await
+    state.read_git(&root).await?.generate_commit_message().await
 }
 
 #[tauri::command]
@@ -188,7 +220,7 @@ async fn create_patch(
     revision: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    active(&*state.0.lock().await, &root)?.create_patch(&revision).await
+    state.read_git(&root).await?.create_patch(&revision).await
 }
 
 #[tauri::command]
@@ -198,7 +230,9 @@ async fn write_patch_file(
     destination: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
+    state
+        .read_git(&root)
+        .await?
         .write_patch_file(&revision, &destination)
         .await
 }
@@ -207,10 +241,13 @@ async fn checked_repositories(roots: Vec<String>) -> Result<Vec<Git>, String> {
     if roots.is_empty() || roots.len() > 32 {
         return Err("请选择 1 到 32 个仓库".into());
     }
+    let opened = git::run_bounded(roots, 6, |root| async move {
+        Git::open_exact(&root, None).await
+    })
+    .await?;
     let mut seen = std::collections::HashSet::new();
-    let mut repositories = Vec::new();
-    for root in roots {
-        let git = Git::open_exact(&root, None).await?;
+    let mut repositories = Vec::with_capacity(opened.len());
+    for git in opened {
         if seen.insert(git.root.clone()) {
             repositories.push(git);
         }
@@ -223,16 +260,29 @@ async fn multi_repository_log(
     roots: Vec<String>,
     query: LogQuery,
 ) -> Result<Vec<MultiRepositoryCommit>, String> {
-    let mut commits = Vec::new();
-    for git in checked_repositories(roots).await? {
-        let page = git.log(query.clone()).await?;
-        let name = git.root.file_name().and_then(|value| value.to_str()).unwrap_or("仓库").to_owned();
-        commits.extend(page.commits.into_iter().map(|commit| MultiRepositoryCommit {
-            root: git.root_string(),
-            name: name.clone(),
-            commit,
-        }));
-    }
+    let repositories = checked_repositories(roots).await?;
+    let query_ref = &query;
+    let batches = git::run_bounded(repositories, 6, |git| async move {
+        let page = git.log(query_ref.clone()).await?;
+        let name = git
+            .root
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("仓库")
+            .to_owned();
+        let root = git.root_string();
+        Ok(page
+            .commits
+            .into_iter()
+            .map(|commit| MultiRepositoryCommit {
+                root: root.clone(),
+                name: name.clone(),
+                commit,
+            })
+            .collect::<Vec<_>>())
+    })
+    .await?;
+    let mut commits: Vec<MultiRepositoryCommit> = batches.into_iter().flatten().collect();
     commits.sort_by_key(|item| std::cmp::Reverse(item.commit.time));
     commits.truncate(500);
     Ok(commits)
@@ -246,7 +296,7 @@ async fn multi_repository_sync(roots: Vec<String>, action: String, state: State<
     if !matches!(action.as_str(), "fetch" | "pull" | "push") {
         return Err("不支持的多仓库同步操作".into());
     }
-    let _lease = state.0.lock().await;
+    let _lease = state.write_lock.lock().await;
     let repositories = checked_repositories(roots).await?;
     let mut results = Vec::new();
     for git in repositories {
@@ -265,8 +315,7 @@ async fn multi_repository_branches(
     roots: Vec<String>,
 ) -> Result<Vec<MultiRepositoryBranchInfo>, String> {
     let repositories = checked_repositories(roots).await?;
-    let mut infos = Vec::with_capacity(repositories.len());
-    for git in repositories {
+    git::run_bounded(repositories, 6, |git| async move {
         let status = git.status().await?;
         let branches = status
             .branches
@@ -274,16 +323,16 @@ async fn multi_repository_branches(
             .filter(|b| !b.remote)
             .map(|b| b.name)
             .collect();
-        infos.push(MultiRepositoryBranchInfo {
+        Ok(MultiRepositoryBranchInfo {
             root: git.root_string(),
             name: status.repository.name,
             current_branch: status.repository.branch,
             head: status.repository.head,
             dirty: !status.changes.is_empty(),
             branches,
-        });
-    }
-    Ok(infos)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -297,7 +346,7 @@ async fn multi_repository_branch_action(
     if branch.is_empty() {
         return Err("请输入目标分支名称".into());
     }
-    let _lease = state.0.lock().await;
+    let _lease = state.write_lock.lock().await;
     let repositories = checked_repositories(roots).await?;
     let mut results = Vec::with_capacity(repositories.len());
     for git in repositories {
@@ -332,8 +381,7 @@ async fn multi_repository_history_action(
     action: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let guard = state.0.lock().await;
-    let git = active(&guard, &root)?;
+    let (_write, git) = state.write_git(&root).await?;
     match action.as_str() {
         "drop" => {
             let details = git.details(&revision).await?;
@@ -388,8 +436,7 @@ async fn read_diff(
     allow_large: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<FileDiff, String> {
-    let current = state.0.lock().await;
-    let git = active(&current, &root)?;
+    let git = state.read_git(&root).await?;
     if allow_large.unwrap_or(false) {
         git.diff_with_options(request, true).await
     } else {
@@ -406,8 +453,8 @@ async fn save_worktree_file(
     encoding: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .save_worktree_file_with_encoding(&path, &content, &expected, encoding.as_deref())
+    let (_write, git) = state.write_git(&root).await?;
+    git.save_worktree_file_with_encoding(&path, &content, &expected, encoding.as_deref())
         .await
 }
 
@@ -420,7 +467,7 @@ async fn open_in_editor(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let file_path = active(&*state.0.lock().await, &root)?.resolve_worktree_file(&path)?;
+    let file_path = state.read_git(&root).await?.resolve_worktree_file(&path)?;
     if let Some(line_num) = line.filter(|&l| l > 0) {
         let goto = format!("{}:{line_num}", file_path.to_string_lossy());
         let mut cmd = std::process::Command::new(if cfg!(windows) { "code.cmd" } else { "code" });
@@ -447,7 +494,7 @@ async fn reveal_in_explorer(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let target = active(&*state.0.lock().await, &root)?.resolve_reveal_path(&path)?;
+    let target = state.read_git(&root).await?.resolve_reveal_path(&path)?;
     app.opener()
         .reveal_item_in_dir(&target)
         .map_err(|e| format!("在资源管理器中显示失败：{e}"))
@@ -462,8 +509,7 @@ async fn read_commit_review(
     encoding: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<CommitReview, String> {
-    let current = state.0.lock().await;
-    let git = active(&current, &root)?;
+    let git = state.read_git(&root).await?;
     git.commit_review_with_encoding(&revision, &path, allow_large.unwrap_or(false), encoding.as_deref())
         .await
 }
@@ -476,8 +522,7 @@ async fn read_review_worktree(
     encoding: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<WorktreeSnapshot, String> {
-    let current = state.0.lock().await;
-    let git = active(&current, &root)?;
+    let git = state.read_git(&root).await?;
     git.review_worktree_with_encoding(&path, allow_large.unwrap_or(false), encoding.as_deref())
         .await
 }
@@ -488,7 +533,7 @@ async fn local_history_list(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<git::local_history::LocalHistoryEntry>, String> {
-    active(&*state.0.lock().await, &root)?.local_history_list(&path).await
+    state.read_git(&root).await?.local_history_list(&path).await
 }
 
 #[tauri::command]
@@ -498,12 +543,13 @@ async fn local_history_capture(
     reason: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?.local_history_capture(&path, &reason).await
+    let (_write, git) = state.write_git(&root).await?;
+    git.local_history_capture(&path, &reason).await
 }
 
 async fn capture_history_when_idle(state: &AppState, root: &str, path: &str) -> Result<bool, String> {
-    let Ok(current) = state.0.try_lock() else { return Ok(false); };
-    let Ok(git) = active(&current, root) else { return Ok(false); };
+    let Ok(_write) = state.write_lock.try_lock() else { return Ok(false); };
+    let Ok(git) = state.read_git(root).await else { return Ok(false); };
     git.local_history_capture(path, "Git 工作区刷新").await?;
     Ok(true)
 }
@@ -520,7 +566,7 @@ async fn local_history_read(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<git::local_history::LocalHistorySnapshot, String> {
-    active(&*state.0.lock().await, &root)?.local_history_read(&id, &path).await
+    state.read_git(&root).await?.local_history_read(&id, &path).await
 }
 
 #[tauri::command]
@@ -530,7 +576,7 @@ async fn local_history_preview_restore(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<git::local_history::RestorePreview, String> {
-    active(&*state.0.lock().await, &root)?.local_history_preview_restore(&id, &path).await
+    state.read_git(&root).await?.local_history_preview_restore(&id, &path).await
 }
 
 #[tauri::command]
@@ -541,7 +587,8 @@ async fn local_history_restore(
     expected_stamp: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?.local_history_restore(&id, &path, &expected_stamp).await
+    let (_write, git) = state.write_git(&root).await?;
+    git.local_history_restore(&id, &path, &expected_stamp).await
 }
 
 #[tauri::command]
@@ -551,9 +598,8 @@ async fn stage_paths(
     unstage: bool,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .stage(paths, unstage)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.stage(paths, unstage).await
 }
 
 #[tauri::command]
@@ -563,9 +609,7 @@ async fn preview_discard(
     mode: DiscardMode,
     state: State<'_, AppState>,
 ) -> Result<DiscardPreview, String> {
-    active(&*state.0.lock().await, &root)?
-        .preview_discard(paths, mode)
-        .await
+    state.read_git(&root).await?.preview_discard(paths, mode).await
 }
 
 #[tauri::command]
@@ -574,9 +618,8 @@ async fn discard_changes(
     request: DiscardPreview,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .discard_changes(request)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.discard_changes(request).await
 }
 
 #[tauri::command]
@@ -585,9 +628,8 @@ async fn create_commit(
     message: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    active(&*state.0.lock().await, &root)?
-        .commit(&message)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.commit(&message).await
 }
 
 #[tauri::command]
@@ -596,9 +638,8 @@ async fn checkout_branch(
     branch: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .checkout(&branch)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.checkout(&branch).await
 }
 
 #[tauri::command]
@@ -607,9 +648,8 @@ async fn create_branch(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .create_branch(&name)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.create_branch(&name).await
 }
 
 #[tauri::command]
@@ -618,9 +658,8 @@ async fn remote_action(
     action: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    active(&*state.0.lock().await, &root)?
-        .remote_action(&action)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.remote_action(&action).await
 }
 
 #[tauri::command]
@@ -629,16 +668,14 @@ async fn save_stash(
     message: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .save_stash(&message)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.save_stash(&message).await
 }
 
 #[tauri::command]
 async fn apply_stash(root: String, hash: String, state: State<'_, AppState>) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .apply_stash(&hash)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.apply_stash(&hash).await
 }
 
 #[tauri::command]
@@ -646,7 +683,7 @@ async fn shelf_list(
     root: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<git::shelf::ShelfEntry>, String> {
-    active(&*state.0.lock().await, &root)?.shelf_list().await
+    state.read_git(&root).await?.shelf_list().await
 }
 
 #[tauri::command]
@@ -657,8 +694,8 @@ async fn shelf_save(
     rollback: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<git::shelf::ShelfEntry, String> {
-    active(&*state.0.lock().await, &root)?
-        .shelf_save(&name, paths.unwrap_or_default(), rollback.unwrap_or(true))
+    let (_write, git) = state.write_git(&root).await?;
+    git.shelf_save(&name, paths.unwrap_or_default(), rollback.unwrap_or(true))
         .await
 }
 
@@ -670,8 +707,8 @@ async fn shelf_apply(
     remove_applied: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<git::shelf::ShelfApplyResult, String> {
-    active(&*state.0.lock().await, &root)?
-        .shelf_apply(&id, paths.unwrap_or_default(), remove_applied.unwrap_or(true))
+    let (_write, git) = state.write_git(&root).await?;
+    git.shelf_apply(&id, paths.unwrap_or_default(), remove_applied.unwrap_or(true))
         .await
 }
 
@@ -682,9 +719,8 @@ async fn shelf_rename(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .shelf_rename(&id, &name)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.shelf_rename(&id, &name).await
 }
 
 #[tauri::command]
@@ -693,9 +729,8 @@ async fn shelf_restore(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .shelf_restore(&id)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.shelf_restore(&id).await
 }
 
 #[tauri::command]
@@ -705,16 +740,14 @@ async fn shelf_delete(
     permanent: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .shelf_delete(&id, permanent.unwrap_or(false))
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.shelf_delete(&id, permanent.unwrap_or(false)).await
 }
 
 #[tauri::command]
 async fn shelf_clean_deleted(root: String, state: State<'_, AppState>) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .shelf_clean_deleted()
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.shelf_clean_deleted().await
 }
 
 #[tauri::command]
@@ -725,7 +758,9 @@ async fn shelf_export_patch(
     destination: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    active(&*state.0.lock().await, &root)?
+    state
+        .read_git(&root)
+        .await?
         .shelf_export_patch(&id, paths.unwrap_or_default(), destination)
         .await
 }
@@ -736,9 +771,8 @@ async fn shelf_import_patch(
     source_path: String,
     state: State<'_, AppState>,
 ) -> Result<git::shelf::ShelfEntry, String> {
-    active(&*state.0.lock().await, &root)?
-        .shelf_import_patch(&source_path)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.shelf_import_patch(&source_path).await
 }
 
 #[tauri::command]
@@ -748,7 +782,9 @@ async fn create_worktree_patch(
     destination: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    active(&*state.0.lock().await, &root)?
+    state
+        .read_git(&root)
+        .await?
         .create_worktree_patch(paths.unwrap_or_default(), destination)
         .await
 }
@@ -759,9 +795,8 @@ async fn apply_worktree_patch(
     source_path: String,
     state: State<'_, AppState>,
 ) -> Result<git::shelf::ShelfApplyResult, String> {
-    active(&*state.0.lock().await, &root)?
-        .apply_worktree_patch(&source_path)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.apply_worktree_patch(&source_path).await
 }
 
 #[tauri::command]
@@ -770,9 +805,7 @@ async fn compare_branch(
     branch: String,
     state: State<'_, AppState>,
 ) -> Result<BranchComparison, String> {
-    active(&*state.0.lock().await, &root)?
-        .compare_branch(&branch)
-        .await
+    state.read_git(&root).await?.compare_branch(&branch).await
 }
 
 #[tauri::command]
@@ -781,16 +814,13 @@ async fn start_history(
     request: HistoryRequest,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    active(&*state.0.lock().await, &root)?
-        .start_history(request)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.start_history(request).await
 }
 
 #[tauri::command]
 async fn merge_overview(root: String, state: State<'_, AppState>) -> Result<MergeOverview, String> {
-    active(&*state.0.lock().await, &root)?
-        .merge_overview()
-        .await
+    state.read_git(&root).await?.merge_overview().await
 }
 
 #[tauri::command]
@@ -801,9 +831,7 @@ async fn open_merge(
     encoding: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<MergeDocument, String> {
-    let mut current = state.0.lock().await;
-    active(&current, &root)?;
-    let git = current.as_mut().ok_or("请先打开仓库")?;
+    let (_write, git) = state.write_git(&root).await?;
     git.open_merge_with_encoding(path, allow_large.unwrap_or(false), encoding.as_deref())
         .await
 }
@@ -814,13 +842,8 @@ async fn save_merge(
     request: SaveMerge,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let mut current = state.0.lock().await;
-    active(&current, &root)?;
-    current
-        .as_mut()
-        .ok_or("请先打开仓库")?
-        .save_merge(request)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.save_merge(request).await
 }
 
 #[tauri::command]
@@ -830,13 +853,8 @@ async fn merge_operation(
     action: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let mut current = state.0.lock().await;
-    active(&current, &root)?;
-    current
-        .as_mut()
-        .ok_or("请先打开仓库")?
-        .merge_operation(operation_id, action)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.merge_operation(operation_id, action).await
 }
 
 #[tauri::command]
@@ -846,7 +864,9 @@ async fn preview_navigation(
     action: NavigationAction,
     state: State<'_, AppState>,
 ) -> Result<NavigationPreview, String> {
-    active(&*state.0.lock().await, &root)?
+    state
+        .read_git(&root)
+        .await?
         .preview_navigation(&target, action)
         .await
 }
@@ -857,9 +877,8 @@ async fn execute_navigation(
     request: NavigationRequest,
     state: State<'_, AppState>,
 ) -> Result<NavigationResult, String> {
-    active(&*state.0.lock().await, &root)?
-        .execute_navigation(request)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.execute_navigation(request).await
 }
 
 #[tauri::command]
@@ -867,9 +886,7 @@ async fn recovery_overview(
     root: String,
     state: State<'_, AppState>,
 ) -> Result<RecoveryOverview, String> {
-    active(&*state.0.lock().await, &root)?
-        .recovery_overview()
-        .await
+    state.read_git(&root).await?.recovery_overview().await
 }
 
 #[tauri::command]
@@ -879,14 +896,13 @@ async fn recover_navigation(
     action: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .recover_navigation(&id, &action)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.recover_navigation(&id, &action).await
 }
 
 #[tauri::command]
 async fn read_reflog(root: String, state: State<'_, AppState>) -> Result<Vec<ReflogEntry>, String> {
-    active(&*state.0.lock().await, &root)?.reflog().await
+    state.read_git(&root).await?.reflog().await
 }
 
 #[tauri::command]
@@ -896,9 +912,8 @@ async fn create_recovery_branch(
     hash: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .create_recovery_branch(&name, &hash)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.create_recovery_branch(&name, &hash).await
 }
 
 #[tauri::command]
@@ -906,9 +921,7 @@ async fn transfer_overview(
     root: String,
     state: State<'_, AppState>,
 ) -> Result<git::remotes::TransferOverview, String> {
-    active(&*state.0.lock().await, &root)?
-        .transfer_overview()
-        .await
+    state.read_git(&root).await?.transfer_overview().await
 }
 #[tauri::command]
 async fn edit_remote(
@@ -916,9 +929,8 @@ async fn edit_remote(
     request: git::remotes::RemoteEdit,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .edit_remote(request)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.edit_remote(request).await
 }
 #[tauri::command]
 async fn outgoing_commits(
@@ -927,9 +939,7 @@ async fn outgoing_commits(
     branch: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<Commit>, String> {
-    active(&*state.0.lock().await, &root)?
-        .outgoing(&remote, &branch)
-        .await
+    state.read_git(&root).await?.outgoing(&remote, &branch).await
 }
 #[tauri::command]
 async fn start_transfer(
@@ -938,9 +948,9 @@ async fn start_transfer(
     state: State<'_, AppState>,
     jobs: State<'_, transport::Jobs>,
 ) -> Result<String, String> {
-    let current = state.0.clone().lock_owned().await;
-    let command = active(&current, &root)?.transfer_command(request).await?;
-    jobs.start_with_lease(command, root, Some(current))
+    let (lease, git) = state.write_lease(&root).await?;
+    let command = git.transfer_command(request).await?;
+    jobs.start_with_lease(command, root, Some(lease))
 }
 
 #[tauri::command]
@@ -948,9 +958,8 @@ async fn finish_update_project(
     root: String,
     state: State<'_, AppState>,
 ) -> Result<git::remotes::UpdateFinishResult, String> {
-    active(&*state.0.lock().await, &root)?
-        .finish_update_project()
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.finish_update_project().await
 }
 
 #[tauri::command]
@@ -958,7 +967,7 @@ async fn repository_management(
     root: String,
     state: State<'_, AppState>,
 ) -> Result<git::management::Management, String> {
-    active(&*state.0.lock().await, &root)?.management().await
+    state.read_git(&root).await?.management().await
 }
 #[tauri::command]
 async fn edit_ref(
@@ -966,9 +975,8 @@ async fn edit_ref(
     request: git::management::RefEdit,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .edit_ref(request)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.edit_ref(request).await
 }
 #[tauri::command]
 async fn edit_stash(
@@ -977,9 +985,8 @@ async fn edit_stash(
     expected: Option<Vec<Stash>>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .edit_stash_snapshot(request, expected)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.edit_stash_snapshot(request, expected).await
 }
 #[tauri::command]
 async fn stash_files(
@@ -987,9 +994,7 @@ async fn stash_files(
     hash: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<git::management::StashFile>, String> {
-    active(&*state.0.lock().await, &root)?
-        .stash_files(&hash)
-        .await
+    state.read_git(&root).await?.stash_files(&hash).await
 }
 
 #[tauri::command]
@@ -998,9 +1003,8 @@ async fn clear_stashes(
     request: Vec<Stash>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .clear_stashes(request)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.clear_stashes(request).await
 }
 
 #[tauri::command]
@@ -1009,9 +1013,8 @@ async fn restore_stash_branch(
     request: git::management::StashBranch,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .restore_stash_branch(request)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.restore_stash_branch(request).await
 }
 #[tauri::command]
 async fn push_tag(
@@ -1022,11 +1025,9 @@ async fn push_tag(
     state: State<'_, AppState>,
     jobs: State<'_, transport::Jobs>,
 ) -> Result<String, String> {
-    let current = state.0.clone().lock_owned().await;
-    let command = active(&current, &root)?
-        .tag_push_command(&name, &hash, &remote)
-        .await?;
-    jobs.start_with_lease(command, root, Some(current))
+    let (lease, git) = state.write_lease(&root).await?;
+    let command = git.tag_push_command(&name, &hash, &remote).await?;
+    jobs.start_with_lease(command, root, Some(lease))
 }
 
 #[tauri::command]
@@ -1039,11 +1040,11 @@ async fn delete_remote_ref(
     state: State<'_, AppState>,
     jobs: State<'_, transport::Jobs>,
 ) -> Result<String, String> {
-    let current = state.0.clone().lock_owned().await;
-    let command = active(&current, &root)?
+    let (lease, git) = state.write_lease(&root).await?;
+    let command = git
         .delete_remote_ref_command(&remote, &name, &kind, &hash)
         .await?;
-    jobs.start_with_lease(command, root, Some(current))
+    jobs.start_with_lease(command, root, Some(lease))
 }
 
 #[tauri::command]
@@ -1053,9 +1054,7 @@ async fn preview_hunks(
     area: String,
     state: State<'_, AppState>,
 ) -> Result<git::hunks::HunkPreview, String> {
-    active(&*state.0.lock().await, &root)?
-        .preview_hunks(&path, &area)
-        .await
+    state.read_git(&root).await?.preview_hunks(&path, &area).await
 }
 
 #[tauri::command]
@@ -1063,7 +1062,7 @@ async fn read_worktrees(
     root: String,
     state: State<'_, AppState>,
 ) -> Result<git::worktrees::WorktreeOverview, String> {
-    active(&*state.0.lock().await, &root)?.worktrees().await
+    state.read_git(&root).await?.worktrees().await
 }
 
 #[tauri::command]
@@ -1072,9 +1071,7 @@ async fn read_ignore(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<git::ignore::IgnoreState, String> {
-    active(&*state.0.lock().await, &root)?
-        .read_ignore(&path)
-        .await
+    state.read_git(&root).await?.read_ignore(&path).await
 }
 
 #[tauri::command]
@@ -1085,7 +1082,9 @@ async fn ignore_files(
     offset: usize,
     state: State<'_, AppState>,
 ) -> Result<git::ignore::IgnoreFiles, String> {
-    active(&*state.0.lock().await, &root)?
+    state
+        .read_git(&root)
+        .await?
         .ignore_files(&kind, &query, offset)
         .await
 }
@@ -1098,9 +1097,8 @@ async fn edit_ignore(
     value: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .edit_ignore(preview, &action, &value)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.edit_ignore(preview, &action, &value).await
 }
 
 #[tauri::command]
@@ -1109,9 +1107,8 @@ async fn create_worktree(
     request: git::worktrees::CreateWorktree,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    active(&*state.0.lock().await, &root)?
-        .create_worktree(request)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.create_worktree(request).await
 }
 
 #[tauri::command]
@@ -1122,9 +1119,8 @@ async fn edit_worktree(
     reason: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .edit_worktree(entry, &action, &reason)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.edit_worktree(entry, &action, &reason).await
 }
 
 #[tauri::command]
@@ -1133,9 +1129,8 @@ async fn prune_worktrees(
     entries: Vec<git::worktrees::Worktree>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    active(&*state.0.lock().await, &root)?
-        .prune_worktrees(entries)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.prune_worktrees(entries).await
 }
 #[tauri::command]
 async fn apply_hunk(
@@ -1145,9 +1140,8 @@ async fn apply_hunk(
     discard: bool,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .apply_hunk(preview, index, discard)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.apply_hunk(preview, index, discard).await
 }
 
 #[tauri::command]
@@ -1158,16 +1152,15 @@ async fn apply_hunk_lines(
     discard: bool,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .apply_hunk_lines(preview, selections, discard)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.apply_hunk_lines(preview, selections, discard).await
 }
 #[tauri::command]
 async fn preview_amend(
     root: String,
     state: State<'_, AppState>,
 ) -> Result<git::hunks::AmendPreview, String> {
-    active(&*state.0.lock().await, &root)?.preview_amend().await
+    state.read_git(&root).await?.preview_amend().await
 }
 #[tauri::command]
 async fn amend_commit(
@@ -1177,9 +1170,8 @@ async fn amend_commit(
     message: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    active(&*state.0.lock().await, &root)?
-        .amend(&expected_head, &fingerprint, &message)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.amend(&expected_head, &fingerprint, &message).await
 }
 
 pub fn git_editor_helper() -> bool {
@@ -1193,7 +1185,9 @@ async fn preview_interactive(
     onto: String,
     state: State<'_, AppState>,
 ) -> Result<git::interactive::RebasePreview, String> {
-    active(&*state.0.lock().await, &root)?
+    state
+        .read_git(&root)
+        .await?
         .preview_interactive(&base, &onto)
         .await
 }
@@ -1205,11 +1199,9 @@ async fn start_interactive(
     state: State<'_, AppState>,
     jobs: State<'_, transport::Jobs>,
 ) -> Result<String, String> {
-    let current = state.0.clone().lock_owned().await;
-    let command = active(&current, &root)?
-        .interactive_command(preview, entries)
-        .await?;
-    jobs.start_with_lease(command, root, Some(current))
+    let (lease, git) = state.write_lease(&root).await?;
+    let command = git.interactive_command(preview, entries).await?;
+    jobs.start_with_lease(command, root, Some(lease))
 }
 
 #[tauri::command]
@@ -1220,7 +1212,9 @@ async fn file_history(
     offset: usize,
     state: State<'_, AppState>,
 ) -> Result<git::file_history::FileHistory, String> {
-    active(&*state.0.lock().await, &root)?
+    state
+        .read_git(&root)
+        .await?
         .file_history(&path, revision.as_deref(), offset)
         .await
 }
@@ -1232,7 +1226,9 @@ async fn file_blame(
     offset: usize,
     state: State<'_, AppState>,
 ) -> Result<git::file_history::BlamePage, String> {
-    active(&*state.0.lock().await, &root)?
+    state
+        .read_git(&root)
+        .await?
         .blame(&path, revision.as_deref(), offset)
         .await
 }
@@ -1246,7 +1242,9 @@ async fn selection_history(
     revision: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<git::file_history::FileHistory, String> {
-    active(&*state.0.lock().await, &root)?
+    state
+        .read_git(&root)
+        .await?
         .selection_history(&path, start_line, end_line, revision.as_deref())
         .await
 }
@@ -1257,9 +1255,7 @@ async fn revision_tree(
     revision: String,
     state: State<'_, AppState>,
 ) -> Result<git::file_history::RevisionTree, String> {
-    active(&*state.0.lock().await, &root)?
-        .revision_tree(&revision)
-        .await
+    state.read_git(&root).await?.revision_tree(&revision).await
 }
 
 #[tauri::command]
@@ -1268,9 +1264,8 @@ async fn edit_commit_changes_in_memory(
     request: git::file_history::InMemoryCommitEditRequest,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    active(&*state.0.lock().await, &root)?
-        .edit_commit_changes_in_memory(request)
-        .await
+    let (_write, git) = state.write_git(&root).await?;
+    git.edit_commit_changes_in_memory(request).await
 }
 
 #[derive(serde::Serialize)]
@@ -1298,8 +1293,7 @@ async fn fetch_review_branch(
     hosting: State<'_, hosting::Hosting>,
     jobs: State<'_, transport::Jobs>,
 ) -> Result<ReviewFetch, String> {
-    let current = state.0.clone().lock_owned().await;
-    let git = active(&current, &root)?;
+    let (lease, git) = state.write_lease(&root).await?;
     let (url, source, reference) = hosting::commands::review_fetch_source(
         request.account_id,
         request.repository,
@@ -1319,7 +1313,7 @@ async fn fetch_review_branch(
         &url,
         &format!("{source}:{reference}"),
     ]);
-    let id = jobs.start_with_lease(command, root, Some(current))?;
+    let id = jobs.start_with_lease(command, root, Some(lease))?;
     Ok(ReviewFetch { id, reference })
 }
 

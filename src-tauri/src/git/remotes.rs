@@ -75,42 +75,55 @@ pub(crate) struct TransferOverview {
 
 impl Git {
     pub(crate) async fn remotes(&self) -> Result<Vec<Remote>, String> {
-        let mut remotes = Vec::new();
-        for name in self.text(&["remote"]).await?.lines() {
-            remotes.push(Remote {
-                name: name.into(),
-                fetch_urls: self
-                    .text(&["remote", "get-url", "--all", name])
-                    .await?
-                    .lines()
-                    .map(str::to_owned)
-                    .collect(),
-                push_urls: self
-                    .text(&["remote", "get-url", "--push", "--all", name])
-                    .await?
-                    .lines()
-                    .map(str::to_owned)
-                    .collect(),
-            });
+        let output = self.text(&["remote", "-v"]).await?;
+        let mut remotes: Vec<Remote> = Vec::new();
+        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for line in output.lines() {
+            let Some((name, rest)) = line.split_once('\t') else {
+                continue;
+            };
+            let entry_idx = if let Some(&idx) = index.get(name) {
+                idx
+            } else {
+                let idx = remotes.len();
+                index.insert(name.to_owned(), idx);
+                remotes.push(Remote {
+                    name: name.into(),
+                    fetch_urls: Vec::new(),
+                    push_urls: Vec::new(),
+                });
+                idx
+            };
+            if let Some(url) = rest.strip_suffix(" (fetch)") {
+                remotes[entry_idx].fetch_urls.push(url.to_owned());
+            } else if let Some(url) = rest.strip_suffix(" (push)") {
+                remotes[entry_idx].push_urls.push(url.to_owned());
+            }
         }
         Ok(remotes)
     }
 
     pub(crate) async fn transfer_overview(&self) -> Result<TransferOverview, String> {
-        let repository = self.repository().await?;
-        let upstream = self
-            .text(&[
-                "rev-parse",
-                "--abbrev-ref",
-                "--symbolic-full-name",
-                "@{upstream}",
-            ])
-            .await
-            .unwrap_or_default()
-            .trim()
-            .into();
+        let (repository, remotes, upstream) = tokio::try_join!(
+            self.repository(),
+            self.remotes(),
+            async {
+                Ok::<String, String>(
+                    self.text(&[
+                        "rev-parse",
+                        "--abbrev-ref",
+                        "--symbolic-full-name",
+                        "@{upstream}",
+                    ])
+                    .await
+                    .unwrap_or_default()
+                    .trim()
+                    .into(),
+                )
+            },
+        )?;
         Ok(TransferOverview {
-            remotes: self.remotes().await?,
+            remotes,
             branch: repository.branch,
             head: repository.head,
             upstream,

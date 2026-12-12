@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { call, type Commit, type DiffTarget } from './api';
 import { Modal } from './ui/controls';
 import { DiffView } from './DiffView';
@@ -58,9 +58,14 @@ export function FileHistoryDialog({
   const [path, setPath] = useState(initialPath);
   const [revision, setRevision] = useState(initialRevision ?? null);
   const [treeRevisionInput, setTreeRevisionInput] = useState(initialRevision ?? 'HEAD');
+  const [debouncedTreeRevision, setDebouncedTreeRevision] = useState(initialRevision ?? 'HEAD');
   const [tab, setTab] = useState<'history' | 'blame' | 'selection' | 'tree'>(initialTab);
   const [startLine, setStartLine] = useState(initialSelection?.startLine ?? 1);
   const [endLine, setEndLine] = useState(initialSelection?.endLine ?? 20);
+  const [debouncedRange, setDebouncedRange] = useState({
+    startLine: initialSelection?.startLine ?? 1,
+    endLine: initialSelection?.endLine ?? 20,
+  });
   const [offset, setOffset] = useState(0);
   const [history, setHistory] = useState<History>();
   const [selectionHistory, setSelectionHistory] = useState<History>();
@@ -72,6 +77,17 @@ export function FileHistoryDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const anchor = useRef<{ key: string; revision: string }>();
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedTreeRevision(treeRevisionInput), 280);
+    return () => clearTimeout(timer);
+  }, [treeRevisionInput]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedRange({ startLine, endLine }), 250);
+    return () => clearTimeout(timer);
+  }, [startLine, endLine]);
+
   useEffect(() => {
     if (tab !== 'tree' && !path) return;
     let current = true;
@@ -100,15 +116,15 @@ export function FileHistoryDialog({
             ? call<History>('selection_history', {
                 root,
                 path,
-                startLine,
-                endLine,
+                startLine: debouncedRange.startLine,
+                endLine: debouncedRange.endLine,
                 revision,
               }).then((value) => {
                 if (current) setSelectionHistory(value);
               })
             : call<RevisionTree>('revision_tree', {
                 root,
-                revision: treeRevisionInput || revision || 'HEAD',
+                revision: debouncedTreeRevision || revision || 'HEAD',
               }).then((value) => {
                 if (current) setRevisionTree(value);
               });
@@ -122,7 +138,7 @@ export function FileHistoryDialog({
     return () => {
       current = false;
     };
-  }, [root, path, revision, tab, offset, startLine, endLine, treeRevisionInput]);
+  }, [root, path, revision, tab, offset, debouncedRange, debouncedTreeRevision]);
   function show(entry: HistoryEntry) {
     setTarget({
       path: entry.path,
@@ -132,10 +148,13 @@ export function FileHistoryDialog({
   }
   const pageSize = tab === 'history' ? 100 : 200;
   const activeHistory = tab === 'selection' ? selectionHistory : history;
-  const filteredTreeEntries =
-    revisionTree?.entries.filter((item) =>
-      item.path.toLowerCase().includes(treeFilter.trim().toLowerCase()),
-    ) ?? [];
+  const filteredTreeEntries = useMemo(() => {
+    const entries = revisionTree?.entries;
+    if (!entries?.length) return [];
+    const needle = treeFilter.trim().toLowerCase();
+    if (!needle) return entries;
+    return entries.filter((item) => item.path.toLowerCase().includes(needle));
+  }, [revisionTree, treeFilter]);
   return (
     <Modal title="文件历史与 Blame" onClose={onClose} class="history-dialog workflow-dialog">
       <h2>文件历史、选区演变与提交文件树</h2>

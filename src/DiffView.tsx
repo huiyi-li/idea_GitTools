@@ -448,21 +448,7 @@ export function DiffEditors({
             setDirty(isDirty);
             onDirtyRef.current?.(isDirty);
             if (!data.large) {
-              const currentBefore = data.before.split('\n');
-              const currentAfter = text.split('\n');
-              const nextChanges = buildChanges(currentBefore, currentAfter);
-              liveChanges.current = nextChanges;
-              setChangeCount(nextChanges.length);
-              a.dispatch({
-                effects: setMinimapRanges.of(
-                  buildRanges('before', nextChanges, currentBefore, currentAfter, data.large),
-                ),
-              });
-              update.view.dispatch({
-                effects: setMinimapRanges.of(
-                  buildRanges('after', nextChanges, currentBefore, currentAfter, data.large),
-                ),
-              });
+              scheduleEditDiff(text);
             }
           }
         }),
@@ -470,6 +456,47 @@ export function DiffEditors({
     });
     views.current = [a, b];
     let disposed = false;
+    let editDiffTimer: ReturnType<typeof setTimeout> | undefined;
+    let editDiffSeq = 0;
+    let editAnalysis: MergeAnalysis | undefined;
+    const applyLiveDiff = (nextChanges: typeof changes, currentAfter: string[]) => {
+      if (disposed) return;
+      liveChanges.current = nextChanges;
+      setChangeCount(nextChanges.length);
+      a.dispatch({
+        effects: setMinimapRanges.of(
+          buildRanges('before', nextChanges, beforeLines, currentAfter, data.large),
+        ),
+      });
+      b.dispatch({
+        effects: setMinimapRanges.of(
+          buildRanges('after', nextChanges, beforeLines, currentAfter, data.large),
+        ),
+      });
+    };
+    const scheduleEditDiff = (text: string) => {
+      if (editDiffTimer) clearTimeout(editDiffTimer);
+      const seq = ++editDiffSeq;
+      editDiffTimer = setTimeout(() => {
+        if (disposed || seq !== editDiffSeq) return;
+        const currentAfter = text.split('\n');
+        if (typeof Worker !== 'undefined') {
+          if (!editAnalysis || editAnalysis.isClosed) editAnalysis = new MergeAnalysis();
+          void editAnalysis
+            .diff(data.before, text)
+            .then((prepared) => {
+              if (!disposed && seq === editDiffSeq) applyLiveDiff(prepared.changes, currentAfter);
+            })
+            .catch(() => {
+              if (!disposed && seq === editDiffSeq) {
+                applyLiveDiff(buildChanges(beforeLines, currentAfter), currentAfter);
+              }
+            });
+        } else {
+          applyLiveDiff(buildChanges(beforeLines, currentAfter), currentAfter);
+        }
+      }, 180);
+    };
     let master = a;
     const expected = new Map<EditorView, { top: number; left: number }>();
     const scrollKey = {};
@@ -530,6 +557,8 @@ export function DiffEditors({
     }
     return () => {
       disposed = true;
+      if (editDiffTimer) clearTimeout(editDiffTimer);
+      editAnalysis?.close();
       views.current = [];
       a.scrollDOM.removeEventListener('scroll', scrollA);
       b.scrollDOM.removeEventListener('scroll', scrollB);

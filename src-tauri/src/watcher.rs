@@ -1,6 +1,8 @@
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
 use tokio::sync::watch;
 
@@ -11,15 +13,93 @@ pub struct RepositoryWatcher {
 
 fn components(path: &Path) -> Vec<String> {
     path.components().filter_map(|component| match component {
-        std::path::Component::Normal(name) => Some(if cfg!(windows) { name.to_string_lossy().to_lowercase() } else { name.to_string_lossy().into_owned() }),
-        std::path::Component::Prefix(prefix) => Some(prefix.as_os_str().to_string_lossy().replace("\\\\?\\", "").to_lowercase()),
+        Component::Normal(name) => Some(if cfg!(windows) { name.to_string_lossy().to_lowercase() } else { name.to_string_lossy().into_owned() }),
+        Component::Prefix(prefix) => Some(prefix.as_os_str().to_string_lossy().replace("\\\\?\\", "").to_lowercase()),
         _ => None,
     }).collect()
 }
 
-const SKIP_WORKTREE_DIRS: &[&str] = &["node_modules", "target", "dist", ".venv", "venv"];
+const SKIP_WORKTREE_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    ".venv",
+    "venv",
+    ".next",
+    "build",
+    "out",
+    ".gradle",
+    "__pycache__",
+    ".cache",
+    "vendor",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+];
+
+fn eq_part(os: &OsStr, target: &str) -> bool {
+    if cfg!(windows) {
+        os.to_str().is_some_and(|s| s.eq_ignore_ascii_case(target))
+    } else {
+        os == OsStr::new(target)
+    }
+}
+
+fn relevant_git_relative(first: Option<&str>, third: Option<&str>, last: Option<&str>) -> bool {
+    if first.is_some_and(|part| matches!(part, "ideagittool-local-history" | "ideagittool-shelf"))
+        || (first == Some("worktrees")
+            && third.is_some_and(|part| matches!(part, "ideagittool-local-history" | "ideagittool-shelf")))
+    {
+        return false;
+    }
+    if last.is_some_and(|part| part.ends_with(".lock") || part.starts_with(".tmp")) {
+        return false;
+    }
+    !first.is_some_and(|part| matches!(part, "objects" | "logs"))
+}
 
 fn relevant_path(path: &Path, metadata_roots: &[Vec<String>]) -> bool {
+    if metadata_roots.is_empty() {
+        let mut after_git = false;
+        let mut git_idx = 0usize;
+        let mut first: Option<&str> = None;
+        let mut third: Option<&str> = None;
+        let mut last: Option<&str> = None;
+        for component in path.components() {
+            let Component::Normal(name) = component else {
+                continue;
+            };
+            if !after_git {
+                if eq_part(name, ".git") {
+                    after_git = true;
+                    continue;
+                }
+                if SKIP_WORKTREE_DIRS.iter().any(|dir| eq_part(name, dir)) {
+                    return false;
+                }
+            } else {
+                let text = name.to_str();
+                if git_idx == 0 {
+                    first = text;
+                } else if git_idx == 2 {
+                    third = text;
+                }
+                last = text;
+                git_idx += 1;
+            }
+        }
+        if !after_git {
+            return true;
+        }
+        if cfg!(windows) {
+            let f = first.map(str::to_ascii_lowercase);
+            let t = third.map(str::to_ascii_lowercase);
+            let l = last.map(str::to_ascii_lowercase);
+            return relevant_git_relative(f.as_deref(), t.as_deref(), l.as_deref());
+        }
+        return relevant_git_relative(first, third, last);
+    }
+
     let parts = components(path);
     let metadata_start = metadata_roots.iter().filter(|root| parts.starts_with(root)).map(Vec::len).max()
         .or_else(|| parts.iter().position(|part| part == ".git").map(|index| index + 1));
@@ -27,14 +107,11 @@ fn relevant_path(path: &Path, metadata_roots: &[Vec<String>]) -> bool {
         return !parts.iter().any(|part| SKIP_WORKTREE_DIRS.contains(&part.as_str()));
     };
     let relative = &parts[start..];
-    if relative.first().is_some_and(|part| matches!(part.as_str(), "ideagittool-local-history" | "ideagittool-shelf"))
-        || relative.first().is_some_and(|part| part == "worktrees")
-            && relative.get(2).is_some_and(|part| matches!(part.as_str(), "ideagittool-local-history" | "ideagittool-shelf"))
-    {
-        return false;
-    }
-    if relative.last().is_some_and(|part| part.ends_with(".lock") || part.starts_with(".tmp")) { return false; }
-    !relative.first().is_some_and(|part| matches!(part.as_str(), "objects" | "logs"))
+    relevant_git_relative(
+        relative.first().map(String::as_str),
+        relative.get(2).map(String::as_str),
+        relative.last().map(String::as_str),
+    )
 }
 
 fn relevant(event: &notify::Event, metadata_roots: &[Vec<String>]) -> bool {
@@ -45,8 +122,27 @@ impl RepositoryWatcher {
     pub fn new(paths: Vec<PathBuf>, root: String, app: tauri::AppHandle) -> Result<Self, String> {
         let (sender, mut receiver) = watch::channel(());
         let metadata_roots: Vec<_> = paths.iter().skip(1).map(|path| components(path)).collect();
+        let last_error_ms = AtomicU64::new(0);
         let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-            if result.as_ref().map(|event| relevant(event, &metadata_roots)).unwrap_or(true) { sender.send_replace(()); }
+            let should_notify = match result {
+                Ok(event) => relevant(&event, &metadata_roots),
+                Err(_) => {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let prev = last_error_ms.load(Ordering::Relaxed);
+                    if now.saturating_sub(prev) >= 3000 {
+                        last_error_ms.store(now, Ordering::Relaxed);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if should_notify {
+                sender.send_replace(());
+            }
         }).map_err(|error| error.to_string())?;
         for path in paths {
             watcher.watch(&path, RecursiveMode::Recursive).map_err(|error| error.to_string())?;

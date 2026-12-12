@@ -124,12 +124,24 @@ async fn read_index(git: &Git, path: &str) -> Result<Vec<LocalHistoryEntry>, Str
     Ok(entries)
 }
 
+fn write_cache_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let parent = path.parent().ok_or("本地历史路径无效")?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".tmp")
+        .tempfile_in(parent)
+        .map_err(|e| e.to_string())?;
+    temp.write_all(bytes).map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.error.to_string())?;
+    Ok(())
+}
+
 async fn write_index(git: &Git, path: &str, entries: &[LocalHistoryEntry]) -> Result<(), String> {
     let directory = history_dir(git).await?;
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     let index = directory.join(format!("{}.json", path_key(path)));
     let bytes = serde_json::to_vec_pretty(entries).map_err(|e| e.to_string())?;
-    super::merge::atomic_write(&index, &bytes, None)
+    write_cache_atomic(&index, &bytes)
 }
 
 fn preview_stamp(
@@ -169,13 +181,11 @@ impl Git {
         };
         let mut entries = read_index(self, path).await?;
         let directory = history_dir(self).await?;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
         if let Some(latest) = entries.first() {
-            if read_bounded(
-                &directory.join(format!("{}.snapshot", latest.id)),
-                MAX_SNAPSHOT,
-            )?
-            .as_deref()
-                == Some(bytes.as_slice())
+            if latest.size == bytes.len()
+                && latest.id.ends_with(&format!("-{digest}"))
+                && directory.join(format!("{}.snapshot", latest.id)).is_file()
             {
                 return Ok(());
             }
@@ -184,7 +194,21 @@ impl Git {
             .duration_since(UNIX_EPOCH)
             .map_err(|e| e.to_string())?
             .as_millis() as u64;
-        let id = format!("{timestamp}-{:x}", Sha256::digest(&bytes));
+        let id = format!("{timestamp}-{digest}");
+        let binary = if !super::encoding::has_utf16_bom(&bytes) && bytes.contains(&0) {
+            true
+        } else {
+            let probe = if bytes.len() > 8192 {
+                let mut end = 8192;
+                while end > 0 && bytes[end - 1] >= 0x80 {
+                    end -= 1;
+                }
+                if end == 0 { &bytes[..8192] } else { &bytes[..end] }
+            } else {
+                &bytes
+            };
+            super::encoding::decode_text(probe, None).is_err()
+        };
         let entry = LocalHistoryEntry {
             id: id.clone(),
             path: path.into(),
@@ -195,11 +219,10 @@ impl Git {
                 reason.chars().take(512).collect()
             },
             size: bytes.len(),
-            binary: (!super::encoding::has_utf16_bom(&bytes) && bytes.contains(&0))
-                || super::encoding::decode_text(&bytes, None).is_err(),
+            binary,
         };
         fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-        super::merge::atomic_write(&directory.join(format!("{id}.snapshot")), &bytes, None)?;
+        write_cache_atomic(&directory.join(format!("{id}.snapshot")), &bytes)?;
         entries.insert(0, entry);
         entries.truncate(100);
         write_index(self, path, &entries).await
@@ -240,14 +263,26 @@ impl Git {
         path: &str,
     ) -> Result<(PathBuf, Vec<u8>, String), String> {
         let file = safe_path(self, path)?;
-        let snapshot = self.local_history_read(id, path).await?;
+        if !valid_id(id) {
+            return Err("本地历史快照标识无效".into());
+        }
+        let entries = read_index(self, path).await?;
+        if !entries.iter().any(|entry| entry.id == id) {
+            return Err("本地历史快照不存在".into());
+        }
         let bytes = read_bounded(
             &history_dir(self).await?.join(format!("{id}.snapshot")),
             MAX_SNAPSHOT,
         )?
         .ok_or("本地历史快照文件不存在")?;
-        let _ = snapshot;
-        read_bounded(&file, MAX_SNAPSHOT)?;
+        if let Ok(metadata) = fs::symlink_metadata(&file) {
+            if !metadata.file_type().is_file() {
+                return Err("本地历史目标必须是普通文件".into());
+            }
+            if metadata.len() > MAX_SNAPSHOT as u64 {
+                return Err("文件超过本地历史大小限制，无法安全保存或恢复".into());
+            }
+        }
         let stamp = super::merge::stamp(&file)?;
         Ok((file, bytes, stamp))
     }

@@ -72,7 +72,7 @@ impl Jobs {
         &self,
         mut command: Command,
         directory: String,
-        lease: Option<tokio::sync::OwnedMutexGuard<Option<crate::git::Git>>>,
+        lease: Option<tokio::sync::OwnedMutexGuard<()>>,
     ) -> Result<String, String> {
         let mut current = self.0.lock().map_err(|e| e.to_string())?;
         if current

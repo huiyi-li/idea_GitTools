@@ -217,13 +217,13 @@ impl Git {
     }
 
     #[cfg(test)]
-    pub(crate) async fn open_merge(&mut self, path: String) -> Result<MergeDocument, String> {
+    pub(crate) async fn open_merge(&self, path: String) -> Result<MergeDocument, String> {
         self.open_merge_with_options(path, false).await
     }
 
     #[cfg(test)]
     pub(crate) async fn open_merge_with_options(
-        &mut self,
+        &self,
         path: String,
         allow_large: bool,
     ) -> Result<MergeDocument, String> {
@@ -231,7 +231,7 @@ impl Git {
     }
 
     pub(crate) async fn open_merge_with_encoding(
-        &mut self,
+        &self,
         path: String,
         allow_large: bool,
         preferred_encoding: Option<&str>,
@@ -384,7 +384,7 @@ impl Git {
         let left_present = left_entry.is_some();
         let right_present = right_entry.is_some();
         let id = format!("merge-{}", NEXT_SESSION.fetch_add(1, Ordering::Relaxed));
-        self.merge_session = Some(MergeSession {
+        *self.merge_session.lock().await = Some(MergeSession {
             id: id.clone(),
             path: path.clone(),
             entries,
@@ -428,15 +428,17 @@ impl Git {
         })
     }
 
-    pub(crate) async fn save_merge(&mut self, request: SaveMerge) -> Result<(), String> {
+    pub(crate) async fn save_merge(&self, request: SaveMerge) -> Result<(), String> {
         let mut session = self
             .merge_session
+            .lock()
+            .await
             .as_ref()
             .filter(|session| session.id == request.id)
             .cloned()
             .ok_or("合并会话已失效，请重新打开文件")?;
         let result = self.write_merge(&mut session, &request).await;
-        self.merge_session = if request.finish && result.is_ok() {
+        *self.merge_session.lock().await = if request.finish && result.is_ok() {
             None
         } else {
             Some(session)
@@ -618,7 +620,7 @@ impl Git {
     }
 
     pub(crate) async fn merge_operation(
-        &mut self,
+        &self,
         operation_id: String,
         action: String,
     ) -> Result<(), String> {
@@ -650,7 +652,7 @@ impl Git {
         self.execute_with_env(&[&operation, &option], None, &environment)
             .await?
             .checked()?;
-        self.merge_session = None;
+        *self.merge_session.lock().await = None;
         Ok(())
     }
 }

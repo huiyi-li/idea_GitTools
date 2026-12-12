@@ -65,12 +65,12 @@ fn parse_worktrees(bytes: &[u8]) -> Result<Vec<Worktree>, String> {
 
 impl Git {
     pub(crate) async fn worktrees(&self) -> Result<WorktreeOverview, String> {
-        let mut entries = parse_worktrees(
-            &self
-                .bytes(&["worktree", "list", "--porcelain", "-z"])
-                .await?,
+        let (raw_worktrees, status) = tokio::try_join!(
+            async { self.bytes(&["worktree", "list", "--porcelain", "-z"]).await },
+            self.status(),
         )?;
-        for entry in &mut entries {
+        let entries = parse_worktrees(&raw_worktrees)?;
+        let entries = super::run_bounded(entries, 6, |mut entry| async move {
             entry.current = Path::new(&entry.path).canonicalize().ok().as_ref() == Some(&self.root);
             let mut hash = Sha256::new();
             if !entry.bare {
@@ -100,8 +100,9 @@ impl Git {
             }
             hash.update(serde_json::to_vec(&entry).map_err(|e| e.to_string())?);
             entry.fingerprint = format!("{:x}", hash.finalize());
-        }
-        let status = self.status().await?;
+            Ok(entry)
+        })
+        .await?;
         Ok(WorktreeOverview {
             entries,
             branches: status.branches,

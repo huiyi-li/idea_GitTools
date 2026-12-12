@@ -302,15 +302,24 @@ impl Git {
             return Err("所选更改未包含有效的文件内容差异".into());
         }
 
-        let mut shelf_files = Vec::with_capacity(target_changes.len());
-        for change in target_changes {
+        let head_ref = head.as_deref();
+        let shelf_files = super::run_bounded(target_changes, 6, |change| async move {
             let old_path = change.old_path.as_deref().unwrap_or(&change.path);
-            let before_snap = if let Some(head_sha) = head.as_deref() {
-                self.blob_snapshot(Some(head_sha), old_path, false).await?
-            } else {
-                super::content::FileSnapshot::new(old_path, None, SnapshotState::Missing, &[])
-            };
-            let after_snap = self.worktree_snapshot(&change.path, false).await?;
+            let (before_snap, after_snap) = tokio::try_join!(
+                async {
+                    if let Some(head_sha) = head_ref {
+                        self.blob_snapshot(Some(head_sha), old_path, false).await
+                    } else {
+                        Ok(super::content::FileSnapshot::new(
+                            old_path,
+                            None,
+                            SnapshotState::Missing,
+                            &[],
+                        ))
+                    }
+                },
+                self.worktree_snapshot(&change.path, false),
+            )?;
             let binary = matches!(
                 before_snap.state,
                 SnapshotState::Binary | SnapshotState::Submodule
@@ -325,7 +334,7 @@ impl Git {
             } else {
                 change.work_tree
             };
-            shelf_files.push(ShelfFile {
+            Ok(ShelfFile {
                 path: change.path.clone(),
                 old_path: change.old_path.clone(),
                 status: status_char,
@@ -340,8 +349,9 @@ impl Git {
                     after_snap.text
                 },
                 binary,
-            });
-        }
+            })
+        })
+        .await?;
         Ok((patch, shelf_files))
     }
 

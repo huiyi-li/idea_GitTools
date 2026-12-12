@@ -230,18 +230,25 @@ export function visualizeRow(raw: GraphRow, rowIndex: number, segments: Segment[
   return { lane: nodePos, color: raw.color, edges, width: Math.max(topRank.count, bottomRank.count, nodePos + 1) };
 }
 
+const graphColorCache = new Map<string, string>();
+
 /**
  * Port of IntelliJ's DefaultColorGenerator.calcColor: color for a graph color id, as CSS rgb().
  * `saturation` / `brightness` come from VersionControl.Log.Graph.* (0.6 / 0.6 dark, 0.6 / 0.7 light).
  */
 export function graphColor(colorId: number, saturation: number, brightness: number): string {
+  const key = `${colorId}:${saturation}:${brightness}`;
+  const cached = graphColorCache.get(key);
+  if (cached) return cached;
   const rangeFix = (n: number) => Math.abs(n % 100) + 70;
   const r = rangeFix(colorId * 200 + 30);
   const g = rangeFix(colorId * 130 + 50);
   const b = rangeFix(colorId * 90 + 100);
   const hue = rgbToHue(r, g, b);
   const [rr, gg, bb] = hsbToRgb(hue, saturation, brightness);
-  return `rgb(${rr},${gg},${bb})`;
+  const color = `rgb(${rr},${gg},${bb})`;
+  if (graphColorCache.size < 2048) graphColorCache.set(key, color);
+  return color;
 }
 
 function rgbToHue(r: number, g: number, b: number): number {

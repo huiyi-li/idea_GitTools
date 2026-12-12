@@ -218,20 +218,12 @@ export const diffLineHighlights = ViewPlugin.fromClass(
               lineObj.text.length <= 1000 &&
               pairText.length <= 1000
             ) {
-              const tokens = tokenizeLine(lineObj.text);
-              const pairTokens = tokenizeLine(pairText);
-              const offsets = new Int32Array(tokens.length + 1);
-              for (let t = 0; t < tokens.length; t++) {
-                offsets[t + 1] = offsets[t] + tokens[t].length;
-              }
-              for (const change of buildChanges(tokens, pairTokens)) {
-                if (change.deleted > 0) {
-                  const from = position + offsets[change.line0];
-                  const to = position + offsets[change.line0 + change.deleted];
-                  if (to > from && from >= last) {
-                    builder.add(from, to, wordMark);
-                    last = to;
-                  }
+              for (const [spanFrom, spanTo] of cachedWordDiffSpans(lineObj.text, pairText)) {
+                const from = position + spanFrom;
+                const to = position + spanTo;
+                if (to > from && from >= last) {
+                  builder.add(from, to, wordMark);
+                  last = to;
                 }
               }
             }
@@ -243,3 +235,34 @@ export const diffLineHighlights = ViewPlugin.fromClass(
   },
   { decorations: (plugin) => plugin.decorations },
 );
+
+const wordDiffCache = new Map<string, [number, number][]>();
+
+function cachedWordDiffSpans(lineText: string, pairText: string): [number, number][] {
+  const key = `${lineText}\0${pairText}`;
+  const cached = wordDiffCache.get(key);
+  if (cached) {
+    wordDiffCache.delete(key);
+    wordDiffCache.set(key, cached);
+    return cached;
+  }
+  const tokens = tokenizeLine(lineText);
+  const pairTokens = tokenizeLine(pairText);
+  const offsets = new Int32Array(tokens.length + 1);
+  for (let t = 0; t < tokens.length; t++) {
+    offsets[t + 1] = offsets[t] + tokens[t].length;
+  }
+  const spans: [number, number][] = [];
+  for (const change of buildChanges(tokens, pairTokens)) {
+    if (change.deleted > 0) {
+      const from = offsets[change.line0];
+      const to = offsets[change.line0 + change.deleted];
+      if (to > from) spans.push([from, to]);
+    }
+  }
+  if (wordDiffCache.size >= 512) {
+    wordDiffCache.delete(wordDiffCache.keys().next().value!);
+  }
+  wordDiffCache.set(key, spans);
+  return spans;
+}

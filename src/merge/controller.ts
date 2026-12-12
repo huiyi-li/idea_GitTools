@@ -959,12 +959,17 @@ export class MergeController {
       write: (measurement) => {
         if (this.disposed || !measurement) return;
         let moved = false;
-        for (const target of measurement.scroll) {
+        const targets = measurement.scroll.map((target) => {
           const scroller = this.views[target.pane].scrollDOM;
-          const previous = scroller.scrollTop;
+          return { target, scroller, previous: scroller.scrollTop };
+        });
+        for (const { target, scroller } of targets) {
           scroller.scrollTop = target.top;
-          if (previous !== scroller.scrollTop) {
-            this.synchronizedScroll.set(target.pane, scroller.scrollTop);
+        }
+        for (const { target, scroller, previous } of targets) {
+          const current = scroller.scrollTop;
+          if (previous !== current) {
+            this.synchronizedScroll.set(target.pane, current);
             moved = true;
           }
         }

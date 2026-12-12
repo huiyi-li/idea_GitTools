@@ -140,7 +140,12 @@ export function RepositorySidebar({
       const slash = item.name.indexOf('/');
       if (slash > 0) {
         const prefix = item.name.slice(0, slash);
-        grouped.set(prefix, [...(grouped.get(prefix) ?? []), item]);
+        let list = grouped.get(prefix);
+        if (!list) {
+          list = [];
+          grouped.set(prefix, list);
+        }
+        list.push(item);
       } else {
         topLevel.push(item);
       }

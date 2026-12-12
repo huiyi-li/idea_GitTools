@@ -72,6 +72,19 @@ impl FileSnapshot {
             file.state = SnapshotState::Binary;
             return file;
         }
+        if bytes.len() > MAX_LARGE_FILE {
+            file.large = true;
+            file.state = SnapshotState::TooLarge;
+            file.reason = "文件超过 10 MiB 或 200,000 行，请使用外部工具处理".into();
+            return file;
+        }
+        if bytes.len() > MAX_FILE && !allow_large {
+            file.large = true;
+            file.state = SnapshotState::TooLarge;
+            file.can_load = true;
+            file.reason = "文件超过自动加载阈值，可按需加载大文件".into();
+            return file;
+        }
         let Ok(decoded) = encoding::decode_text(bytes, preferred_encoding) else {
             file.state = SnapshotState::Encoding;
             return file;
@@ -279,7 +292,7 @@ impl Git {
             return Ok(FileSnapshot::new(path, None, SnapshotState::Missing, &[]));
         };
         let tree = self
-            .text(&["--literal-pathspecs", "ls-tree", "-z", revision, "--", path])
+            .text(&["--literal-pathspecs", "ls-tree", "-l", "-z", revision, "--", path])
             .await?;
         if tree.is_empty() {
             return Ok(FileSnapshot::new(
@@ -290,8 +303,8 @@ impl Git {
             ));
         }
         let header = tree.split('\t').next().ok_or("Git 文件条目无效")?;
-        let fields: Vec<_> = header.split(' ').collect();
-        if fields.len() != 3 {
+        let fields: Vec<_> = header.split_whitespace().collect();
+        if fields.len() != 4 {
             return Err("Git 文件条目无效".into());
         }
         if fields[1] == "commit" {
@@ -305,11 +318,13 @@ impl Git {
         if fields[1] != "blob" {
             return Err("请选择提交中的文件".into());
         }
+        let known_size = fields[3].parse::<u64>().ok();
         let binary = self.binary_path(path, Some(revision)).await?;
-        self.blob_content_with_encoding(
+        self.blob_content_with_size_and_encoding(
             path,
             Some(revision),
             fields[2],
+            known_size,
             binary,
             allow_large,
             preferred_encoding,
@@ -339,12 +354,38 @@ impl Git {
         allow_large: bool,
         preferred_encoding: Option<&str>,
     ) -> Result<FileSnapshot, String> {
-        let size = self
-            .text(&["cat-file", "-s", hash])
-            .await?
-            .trim()
-            .parse::<u64>()
-            .map_err(|error| error.to_string())?;
+        self.blob_content_with_size_and_encoding(
+            path,
+            revision,
+            hash,
+            None,
+            binary,
+            allow_large,
+            preferred_encoding,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn blob_content_with_size_and_encoding(
+        &self,
+        path: &str,
+        revision: Option<&str>,
+        hash: &str,
+        known_size: Option<u64>,
+        binary: bool,
+        allow_large: bool,
+        preferred_encoding: Option<&str>,
+    ) -> Result<FileSnapshot, String> {
+        let size = match known_size {
+            Some(size) => size,
+            None => self
+                .text(&["cat-file", "-s", hash])
+                .await?
+                .trim()
+                .parse::<u64>()
+                .map_err(|error| error.to_string())?,
+        };
         let mut file = FileSnapshot::new(path, revision, SnapshotState::Binary, hash.as_bytes());
         file.size = size;
         if binary {

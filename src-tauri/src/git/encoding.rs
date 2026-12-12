@@ -147,8 +147,24 @@ pub fn decode_text(bytes: &[u8], preferred: Option<&str>) -> Result<DecodedText,
         });
     }
 
+    const DETECT_SAMPLE_BYTES: usize = 64 * 1024;
+    let is_sampled = bytes.len() > DETECT_SAMPLE_BYTES;
+    let sample = if is_sampled {
+        let mut end = DETECT_SAMPLE_BYTES;
+        while end > 0 && bytes[end - 1] >= 0x80 {
+            end -= 1;
+        }
+        if end == 0 {
+            &bytes[..DETECT_SAMPLE_BYTES]
+        } else {
+            &bytes[..end]
+        }
+    } else {
+        bytes
+    };
+
     let mut detector = EncodingDetector::new();
-    detector.feed(bytes, true);
+    detector.feed(sample, !is_sampled);
     let guessed = detector.guess(None, true);
 
     let mut candidates = Vec::with_capacity(6);
@@ -162,6 +178,12 @@ pub fn decode_text(bytes: &[u8], preferred: Option<&str>) -> Result<DecodedText,
     }
 
     for candidate in candidates {
+        if is_sampled {
+            let (_, sample_errors) = candidate.decode_without_bom_handling(sample);
+            if sample_errors {
+                continue;
+            }
+        }
         let (decoded, had_errors) = candidate.decode_without_bom_handling(bytes);
         if !had_errors {
             return Ok(DecodedText {

@@ -70,7 +70,7 @@ impl Git {
         {
             return Err("请输入至少 4 位的提交 SHA".into());
         }
-        if self.repository().await?.head.is_none() {
+        if self.head().await?.is_none() {
             return Ok(LogPage {
                 commits: vec![],
                 has_more: false,

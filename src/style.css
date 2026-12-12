@@ -759,6 +759,7 @@ input[type='checkbox'] {
   height: 26px;
   font-size: 12px;
   cursor: default;
+  contain: layout style paint;
 }
 .commit-row:hover {
   background: var(--bg-row-hover);
@@ -1320,8 +1321,7 @@ input[type='checkbox'] {
   position: fixed;
   inset: 0;
   z-index: 10;
-  background: #0007;
-  backdrop-filter: blur(4px);
+  background: #0008;
   display: grid;
   place-items: center;
 }

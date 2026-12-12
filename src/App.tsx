@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { lazy, Suspense } from 'preact/compat';
 import { open, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
@@ -22,7 +22,7 @@ import {
 import { changeListPath, readChangeLists, writeChangeLists, type ChangeListGroup } from './changelists';
 import { DiffView } from './DiffView';
 import { BackgroundHistoryCapture } from './ui/history-capture';
-import { useRepositoryTabSummaries } from './ui/workspace-summaries';
+import { GitConsolePanel } from './ui/GitConsolePanel';
 import { CloneDialog } from './TransportDialog';
 import { RemoteDialog, TransferDialog } from './RemoteDialog';
 import { RepositoryManager } from './RepositoryManager';
@@ -217,7 +217,12 @@ function ChangeList({
       const slash = change.path.lastIndexOf('/');
       if (slash > 0) {
         const dir = change.path.slice(0, slash);
-        dirs.set(dir, [...(dirs.get(dir) ?? []), change]);
+        let list = dirs.get(dir);
+        if (!list) {
+          list = [];
+          dirs.set(dir, list);
+        }
+        list.push(change);
       } else {
         rootFiles.push(change);
       }
@@ -336,29 +341,43 @@ export function App() {
   const openTabsRef = useRef<RepositoryTab[]>([]);
   const workspaceMetaRef = useRef<WorkspaceMeta | null>(null);
   const sessions = useRef(new Map<string, RepositorySession>());
-  const workspaceSummaries = useRepositoryTabSummaries(openTabs, status);
   const [transfer, setTransfer] = useState<'fetch' | 'pull' | 'push' | null>(null);
   const [diffPreview, setDiffPreview] = useSetting('logDiffPreview');
   const [groupFilesByDir, setGroupFilesByDir] = useSetting('groupFilesByDir');
   const [review, setReview] = useState<{ root: string; details: Details; path: string } | null>(null);
   const [mergePath, setMergePath] = useState<string | null>(null);
-  const [consoleLines, setConsoleLines] = useState<string[]>([]);
   const gate = useRef(false);
   const updateInstallation = useRef(false);
   const pendingRefresh = useRef(false);
   const historyCapture = useRef<BackgroundHistoryCapture>();
   const activeRoot = useRef('');
   const startupOpen = useRef(true);
+  const skipNextLogFetch = useRef(false);
+  const draftLoadedRef = useRef(new Set<string>());
   const root = status?.repository.root ?? '';
-  const message = drafts[root] ?? readRepositoryDraft(root);
+  const message = drafts[root] ?? '';
+  const messageRef = useRef(message);
+  messageRef.current = message;
+  const commitRef = useRef<() => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    if (!root || draftLoadedRef.current.has(root)) return;
+    draftLoadedRef.current.add(root);
+    const saved = readRepositoryDraft(root);
+    if (saved) {
+      setDrafts((previous) => (previous[root] !== undefined ? previous : { ...previous, [root]: saved }));
+    }
+  }, [root]);
+
   function setRepositoryMessage(repository: string, value: string) {
     if (!repository) return;
+    draftLoadedRef.current.add(repository);
     setDrafts(previous => ({ ...previous, [repository]: value }));
     try { save(`commit.draft.${repository}`, value); }
     catch { setError('提交草稿已保留在当前会话，但无法保存到本机设置。'); }
   }
   function setMessage(value: string | ((previous: string) => string)) {
-    if (root === activeRoot.current) setRepositoryMessage(root, typeof value === 'function' ? value(message) : value);
+    if (root === activeRoot.current) setRepositoryMessage(root, typeof value === 'function' ? value(messageRef.current) : value);
   }
 
   useEffect(() => {
@@ -386,20 +405,6 @@ export function App() {
     mq.addEventListener?.('change', apply);
     return () => mq.removeEventListener?.('change', apply);
   }, [theme, density, editorFontSize, editorLineHeight, wordDiffHighlights]);
-
-  useEffect(() => {
-    let disposed = false;
-    const subscription = listen<string>('git-console', (event) => {
-      if (!disposed) setConsoleLines((lines) => [...lines, event.payload.slice(0, 4096)].slice(-120));
-    });
-    void subscription.catch((e) => {
-      if (!disposed) setError(String(e));
-    });
-    return () => {
-      disposed = true;
-      void subscription.then((unlisten) => unlisten()).catch(() => {});
-    };
-  }, []);
 
   useEffect(() => {
     let disposed = false;
@@ -611,6 +616,7 @@ export function App() {
       setLogFilters(memoryRestored?.filters ?? EMPTY_FILTERS);
       resetRepositoryUiState();
       lastHistorySignature.current = sig;
+      skipNextLogFetch.current = Boolean(hasCachedPage);
       setVersion((v) => v + 1);
       setHistoryVersion((v) => v + 1);
       const paths = [next.repository.root, ...recent.filter((p) => p !== next.repository.root)].slice(0, 8);
@@ -1105,6 +1111,11 @@ export function App() {
   useEffect(() => {
     let current = true;
     if (!root || view !== 'log') return;
+    if (skipNextLogFetch.current) {
+      skipNextLogFetch.current = false;
+      setLoadingLog(false);
+      return;
+    }
     setLoadingLog(true);
     void call<LogPage>('read_log', { root, query: { offset, search, branch, ...logFilters } })
       .then((next) => {
@@ -1168,16 +1179,23 @@ export function App() {
   useEffect(() => {
     if (!root) return;
     let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const subscription = listen<string>('repository-changed', (event) => {
       if (disposed || event.payload !== activeRoot.current) return;
-      if (gate.current) pendingRefresh.current = true;
-      else void perform('刷新', () => refresh());
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (disposed || event.payload !== activeRoot.current) return;
+        if (gate.current) pendingRefresh.current = true;
+        else void perform('刷新', () => refresh());
+      }, 200);
     });
     void subscription.catch((e) => {
       if (!disposed) setError(String(e));
     });
     return () => {
       disposed = true;
+      if (timer) clearTimeout(timer);
       void subscription.then((unlisten) => unlisten()).catch(() => {});
     };
   }, [root]);
@@ -1233,6 +1251,8 @@ export function App() {
     return () => clearTimeout(timer);
   }, [notice]);
 
+  commitRef.current = () => commit();
+
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (document.querySelector('[aria-modal="true"]')) return;
@@ -1263,9 +1283,9 @@ export function App() {
         event.preventDefault();
         setTransfer('pull');
       }
-      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && view === 'changes' && message.trim()) {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && view === 'changes' && messageRef.current.trim()) {
         event.preventDefault();
-        void commit();
+        void commitRef.current();
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'w' && openTabsRef.current.length > 0 && activeRoot.current && !busy) {
         event.preventDefault();
@@ -1293,72 +1313,75 @@ export function App() {
     };
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
-  }, [root, view, message, busy, showUpdates, hasOtherModal]);
+  }, [root, view, busy, showUpdates, hasOtherModal]);
 
-  const openTabRoots = new Set(openTabs.map((tab) => tab.root));
-  const paletteCommands: PaletteCommand[] = [
-    { id: 'settings', label: '打开设置中心', category: '界面与设置', keywords: 'settings theme font 主题 字号', shortcut: 'Ctrl+,', icon: 'general/settings', run: () => setShowSettings(true) },
-    { id: 'open-repo', label: '打开仓库 / 工作区文件夹', category: '仓库', keywords: 'open folder workspace', shortcut: 'Ctrl+O', icon: 'general/open', run: () => void chooseRepository() },
-    { id: 'add-repo-tab', label: '新增仓库标签…', category: '仓库标签', keywords: 'add new tab repository', icon: 'general/add', disabled: !!busy, run: () => void openPath(undefined, false, false, false) },
-    { id: 'close-repo-tab', label: '关闭当前仓库标签', category: '仓库标签', keywords: 'close tab', shortcut: 'Ctrl+W', icon: 'general/close', disabled: !!busy || !root, run: () => { if (root) closeTab(root); } },
-    { id: 'close-other-tabs', label: '关闭其他仓库标签', category: '仓库标签', keywords: 'close other tabs', icon: 'general/close', disabled: !!busy || openTabs.length <= 1 || !root, run: () => { if (root) closeOtherTabs(root); } },
-    { id: 'close-all-tabs', label: '关闭全部仓库标签', category: '仓库标签', keywords: 'close all tabs', icon: 'general/close', disabled: !!busy || !openTabs.length, run: () => closeAllTabs() },
-    { id: 'workspace', label: '管理工作区多仓库', category: '仓库', keywords: 'workspace scan', icon: 'nodes/folder', run: () => { startupOpen.current = false; setShowWorkspace(true); } },
-    { id: 'clone', label: '克隆远程仓库', category: '仓库', keywords: 'clone git', icon: 'general/add', run: () => setShowClone(true) },
-    { id: 'update-project', label: '更新项目 (Pull / Auto-Shelf)', category: '远程同步', keywords: 'pull update rebase merge', shortcut: 'Ctrl+T', icon: 'vcs/update', disabled: !root || !!busy, run: () => setTransfer('pull') },
-    { id: 'fetch', label: 'Fetch 获取远程更新', category: '远程同步', keywords: 'fetch remote', icon: 'vcs/fetch', disabled: !root || !!busy, run: () => setTransfer('fetch') },
-    { id: 'push', label: 'Push 推送提交', category: '远程同步', keywords: 'push remote', icon: 'vcs/push', disabled: !root || !!busy, run: () => setTransfer('push') },
-    { id: 'refresh', label: '刷新仓库状态与日志', category: '仓库', keywords: 'refresh reload', shortcut: 'F5', icon: 'general/refresh', disabled: !root || !!busy, run: () => void perform('刷新', () => refresh(undefined, false, true)) },
-    { id: 'shelves', label: 'Shelf 管理（独立 Patch 搁置与回收站）', category: '储藏与补丁', keywords: 'shelf unshelve patch', icon: 'vcsimpl/stash', disabled: !root || !!busy, run: () => openManager('shelves') },
-    { id: 'stashes', label: 'Git Stash 储藏管理', category: '储藏与补丁', keywords: 'stash pop apply', icon: 'vcsimpl/stash', disabled: !root || !!busy, run: () => openManager('stashes') },
-    { id: 'branches', label: '分支、标签与 Stash 管理', category: '分支', keywords: 'branch tag', icon: 'dvcs/branchLabel', disabled: !root || !!busy, run: () => openManager('branches') },
-    { id: 'multi-repo', label: '多仓库同步、跨仓分支控制与聚合日志', category: '多仓库', keywords: 'multi repo sync branch', icon: 'nodes/folder', disabled: !root || !!busy, run: () => setShowMultiRepository(true) },
-    { id: 'remotes', label: '管理远程仓库 (Remotes)', category: '远程同步', keywords: 'remote origin url', icon: 'vcs/fetch', disabled: !root || !!busy, run: () => setShowRemotes(true) },
-    { id: 'worktrees', label: 'Worktree 多工作树管理', category: '仓库', keywords: 'worktree', icon: 'nodes/folder', disabled: !root || !!busy, run: () => setShowWorktrees(true) },
-    { id: 'interactive', label: '交互式 Rebase', category: '历史', keywords: 'rebase squash fixup reword', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => { setInteractiveBase(''); setInteractiveAction(undefined); setShowInteractive(true); } },
-    { id: 'file-history', label: '文件历史、Blame 与选区演变 (git log -L)', category: '历史', keywords: 'history blame selection', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => { setFileHistoryTab('history'); setFileHistoryRevision(target?.revision ?? null); setFileHistory(true); } },
-    { id: 'revision-tree', label: '浏览提交时刻完整仓库文件树', category: '历史', keywords: 'tree revision ls-tree', icon: 'nodes/folder', disabled: !root || !!busy, run: () => { setFileHistoryTab('tree'); setFileHistoryRevision(selected ?? status?.repository.head ?? 'HEAD'); setFileHistory(true); } },
-    { id: 'local-history', label: 'Local History 本地历史快照', category: '历史', keywords: 'local history snapshot', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => setLocalHistoryPath('') },
-    { id: 'recovery', label: '操作恢复与 Reflog', category: '历史', keywords: 'reflog recovery', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => setShowRecovery(true) },
-    { id: 'ignore', label: '忽略规则 (.gitignore) 管理', category: '仓库', keywords: 'gitignore ignore', icon: 'toolwindows/commit', disabled: !root || !!busy, run: () => setIgnorePath('') },
-    { id: 'diagnostics', label: 'Git 诊断信息', category: '诊断', keywords: 'diagnostics doctor', icon: 'general/settings', disabled: !root || !!busy, run: () => setShowDiagnostics(true) },
-    { id: 'bisect', label: 'Git Bisect 二分排错', category: '诊断', keywords: 'bisect', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => setShowBisect(true) },
-    { id: 'submodules', label: 'Submodule 子模块管理', category: '仓库', keywords: 'submodule', icon: 'nodes/folder', disabled: !root || !!busy, run: () => setShowSubmodules(true) },
-    ...(status?.branches
-      .filter((b) => !b.remote && !b.current)
-      .slice(0, 12)
-      .map((b) => ({
-        id: `checkout-${b.full}`,
-        label: `切换分支：${b.name}`,
-        category: '分支切换',
-        keywords: `checkout switch branch ${b.name}`,
-        icon: 'dvcs/branchLabel',
-        disabled: !!busy || status.repository.operation !== 'none',
-        run: () => void previewNavigation(b.full),
-      })) ?? []),
-    ...openTabs
-      .filter((tab) => tab.root !== root)
-      .map((tab) => ({
-        id: `tab-${tab.root}`,
-        label: `切换标签：${tab.name}`,
-        category: '已打开标签',
-        keywords: tab.root,
-        icon: 'nodes/folder',
-        disabled: !!busy,
-        run: () => void openPath(tab.root, false, false, true),
-      })),
-    ...recent
-      .filter((p) => p !== root && !openTabRoots.has(p))
-      .map((p) => ({
-        id: `recent-${p}`,
-        label: `打开最近仓库：${p.replaceAll('\\', '/').split('/').pop()}`,
-        category: '最近仓库',
-        keywords: p,
-        icon: 'nodes/folder',
-        disabled: !!busy,
-        run: () => void openPath(p),
-      })),
-  ];
+  const paletteCommands: PaletteCommand[] = useMemo(() => {
+    if (!showCommandPalette) return [];
+    const openTabRoots = new Set(openTabs.map((tab) => tab.root));
+    return [
+      { id: 'settings', label: '打开设置中心', category: '界面与设置', keywords: 'settings theme font 主题 字号', shortcut: 'Ctrl+,', icon: 'general/settings', run: () => setShowSettings(true) },
+      { id: 'open-repo', label: '打开仓库 / 工作区文件夹', category: '仓库', keywords: 'open folder workspace', shortcut: 'Ctrl+O', icon: 'general/open', run: () => void chooseRepository() },
+      { id: 'add-repo-tab', label: '新增仓库标签…', category: '仓库标签', keywords: 'add new tab repository', icon: 'general/add', disabled: !!busy, run: () => void openPath(undefined, false, false, false) },
+      { id: 'close-repo-tab', label: '关闭当前仓库标签', category: '仓库标签', keywords: 'close tab', shortcut: 'Ctrl+W', icon: 'general/close', disabled: !!busy || !root, run: () => { if (root) closeTab(root); } },
+      { id: 'close-other-tabs', label: '关闭其他仓库标签', category: '仓库标签', keywords: 'close other tabs', icon: 'general/close', disabled: !!busy || openTabs.length <= 1 || !root, run: () => { if (root) closeOtherTabs(root); } },
+      { id: 'close-all-tabs', label: '关闭全部仓库标签', category: '仓库标签', keywords: 'close all tabs', icon: 'general/close', disabled: !!busy || !openTabs.length, run: () => closeAllTabs() },
+      { id: 'workspace', label: '管理工作区多仓库', category: '仓库', keywords: 'workspace scan', icon: 'nodes/folder', run: () => { startupOpen.current = false; setShowWorkspace(true); } },
+      { id: 'clone', label: '克隆远程仓库', category: '仓库', keywords: 'clone git', icon: 'general/add', run: () => setShowClone(true) },
+      { id: 'update-project', label: '更新项目 (Pull / Auto-Shelf)', category: '远程同步', keywords: 'pull update rebase merge', shortcut: 'Ctrl+T', icon: 'vcs/update', disabled: !root || !!busy, run: () => setTransfer('pull') },
+      { id: 'fetch', label: 'Fetch 获取远程更新', category: '远程同步', keywords: 'fetch remote', icon: 'vcs/fetch', disabled: !root || !!busy, run: () => setTransfer('fetch') },
+      { id: 'push', label: 'Push 推送提交', category: '远程同步', keywords: 'push remote', icon: 'vcs/push', disabled: !root || !!busy, run: () => setTransfer('push') },
+      { id: 'refresh', label: '刷新仓库状态与日志', category: '仓库', keywords: 'refresh reload', shortcut: 'F5', icon: 'general/refresh', disabled: !root || !!busy, run: () => void perform('刷新', () => refresh(undefined, false, true)) },
+      { id: 'shelves', label: 'Shelf 管理（独立 Patch 搁置与回收站）', category: '储藏与补丁', keywords: 'shelf unshelve patch', icon: 'vcsimpl/stash', disabled: !root || !!busy, run: () => openManager('shelves') },
+      { id: 'stashes', label: 'Git Stash 储藏管理', category: '储藏与补丁', keywords: 'stash pop apply', icon: 'vcsimpl/stash', disabled: !root || !!busy, run: () => openManager('stashes') },
+      { id: 'branches', label: '分支、标签与 Stash 管理', category: '分支', keywords: 'branch tag', icon: 'dvcs/branchLabel', disabled: !root || !!busy, run: () => openManager('branches') },
+      { id: 'multi-repo', label: '多仓库同步、跨仓分支控制与聚合日志', category: '多仓库', keywords: 'multi repo sync branch', icon: 'nodes/folder', disabled: !root || !!busy, run: () => setShowMultiRepository(true) },
+      { id: 'remotes', label: '管理远程仓库 (Remotes)', category: '远程同步', keywords: 'remote origin url', icon: 'vcs/fetch', disabled: !root || !!busy, run: () => setShowRemotes(true) },
+      { id: 'worktrees', label: 'Worktree 多工作树管理', category: '仓库', keywords: 'worktree', icon: 'nodes/folder', disabled: !root || !!busy, run: () => setShowWorktrees(true) },
+      { id: 'interactive', label: '交互式 Rebase', category: '历史', keywords: 'rebase squash fixup reword', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => { setInteractiveBase(''); setInteractiveAction(undefined); setShowInteractive(true); } },
+      { id: 'file-history', label: '文件历史、Blame 与选区演变 (git log -L)', category: '历史', keywords: 'history blame selection', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => { setFileHistoryTab('history'); setFileHistoryRevision(target?.revision ?? null); setFileHistory(true); } },
+      { id: 'revision-tree', label: '浏览提交时刻完整仓库文件树', category: '历史', keywords: 'tree revision ls-tree', icon: 'nodes/folder', disabled: !root || !!busy, run: () => { setFileHistoryTab('tree'); setFileHistoryRevision(selected ?? status?.repository.head ?? 'HEAD'); setFileHistory(true); } },
+      { id: 'local-history', label: 'Local History 本地历史快照', category: '历史', keywords: 'local history snapshot', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => setLocalHistoryPath('') },
+      { id: 'recovery', label: '操作恢复与 Reflog', category: '历史', keywords: 'reflog recovery', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => setShowRecovery(true) },
+      { id: 'ignore', label: '忽略规则 (.gitignore) 管理', category: '仓库', keywords: 'gitignore ignore', icon: 'toolwindows/commit', disabled: !root || !!busy, run: () => setIgnorePath('') },
+      { id: 'diagnostics', label: 'Git 诊断信息', category: '诊断', keywords: 'diagnostics doctor', icon: 'general/settings', disabled: !root || !!busy, run: () => setShowDiagnostics(true) },
+      { id: 'bisect', label: 'Git Bisect 二分排错', category: '诊断', keywords: 'bisect', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => setShowBisect(true) },
+      { id: 'submodules', label: 'Submodule 子模块管理', category: '仓库', keywords: 'submodule', icon: 'nodes/folder', disabled: !root || !!busy, run: () => setShowSubmodules(true) },
+      ...(status?.branches
+        .filter((b) => !b.remote && !b.current)
+        .slice(0, 12)
+        .map((b) => ({
+          id: `checkout-${b.full}`,
+          label: `切换分支：${b.name}`,
+          category: '分支切换',
+          keywords: `checkout switch branch ${b.name}`,
+          icon: 'dvcs/branchLabel',
+          disabled: !!busy || status.repository.operation !== 'none',
+          run: () => void previewNavigation(b.full),
+        })) ?? []),
+      ...openTabs
+        .filter((tab) => tab.root !== root)
+        .map((tab) => ({
+          id: `tab-${tab.root}`,
+          label: `切换标签：${tab.name}`,
+          category: '已打开标签',
+          keywords: tab.root,
+          icon: 'nodes/folder',
+          disabled: !!busy,
+          run: () => void openPath(tab.root, false, false, true),
+        })),
+      ...recent
+        .filter((p) => p !== root && !openTabRoots.has(p))
+        .map((p) => ({
+          id: `recent-${p}`,
+          label: `打开最近仓库：${p.replaceAll('\\', '/').split('/').pop()}`,
+          category: '最近仓库',
+          keywords: p,
+          icon: 'nodes/folder',
+          disabled: !!busy,
+          run: () => void openPath(p),
+        })),
+    ];
+  }, [showCommandPalette, busy, root, openTabs, recent, status, target?.revision, selected]);
 
   function changeView(next: View) {
     setView(next);
@@ -1368,10 +1391,24 @@ export function App() {
     }
   }
 
-  const activeList = changeLists.find((list) => list.id === activeChangeList);
-  const stagedFiles = status?.changes.filter((change) => staged(change) && pathMatchesList(change, activeList)) ?? [];
-  const unstagedFiles = status?.changes.filter((change) => unstaged(change) && pathMatchesList(change, activeList)) ?? [];
-  const conflicts = status?.changes.filter((c) => c.conflict) ?? [];
+  const activeList = useMemo(
+    () => changeLists.find((list) => list.id === activeChangeList),
+    [changeLists, activeChangeList],
+  );
+  const { stagedFiles, unstagedFiles, conflicts } = useMemo(() => {
+    const changes = status?.changes ?? [];
+    const stagedList: Change[] = [];
+    const unstagedList: Change[] = [];
+    const conflictList: Change[] = [];
+    for (const change of changes) {
+      if (change.conflict) conflictList.push(change);
+      if (pathMatchesList(change, activeList)) {
+        if (staged(change)) stagedList.push(change);
+        if (unstaged(change)) unstagedList.push(change);
+      }
+    }
+    return { stagedFiles: stagedList, unstagedFiles: unstagedList, conflicts: conflictList };
+  }, [status?.changes, activeList]);
   const selectedCommit = page.commits.find((commit) => commit.hash === selected);
   const historyDisabled =
     !!busy || !status?.repository.branch || status.repository.operation !== 'none' || !!status.changes.length;
@@ -1433,7 +1470,7 @@ export function App() {
           workspaceMeta={workspaceMeta}
           root={root}
           busy={!!busy}
-          summaries={workspaceSummaries}
+          status={status}
           recent={recent}
           onSelect={(path) => { if (path !== root) void openPath(path, false, false, true); }}
           onAdd={() => void openPath(undefined, false, false, false)}
@@ -1961,17 +1998,11 @@ export function App() {
         </>
       )}
 
-      {showConsole && (
-        <section class="console">
-          <div class="panel-heading">
-            <span>Console</span>
-            <span class="spacer" />
-            <button onClick={() => setConsoleLines([])}>清空</button>
-            <ToolButton icon="general/close" label="关闭 Console" onClick={() => setShowConsole(false)} />
-          </div>
-          <pre class="selectable">{consoleLines.join('\n')}</pre>
-        </section>
-      )}
+      <GitConsolePanel
+        open={showConsole}
+        onClose={() => setShowConsole(false)}
+        onError={(msg) => setError(msg)}
+      />
       <footer class="statusbar">
         <span class={busy ? 'busy' : ''}>
           <span class={'status-dot ' + (busy ? 'working' : '')} />

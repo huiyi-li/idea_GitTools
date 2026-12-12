@@ -34,8 +34,10 @@ pub struct Git {
     pub root: PathBuf,
     pub app: Option<tauri::AppHandle>,
     watcher: Option<crate::watcher::RepositoryWatcher>,
-    merge_session: Option<merge::MergeSession>,
+    merge_session: tokio::sync::Mutex<Option<merge::MergeSession>>,
     local_history_directory: tokio::sync::OnceCell<PathBuf>,
+    git_dir_cache: tokio::sync::OnceCell<PathBuf>,
+    common_dir_cache: tokio::sync::OnceCell<PathBuf>,
 }
 
 struct Output {
@@ -94,8 +96,10 @@ impl Git {
             root: path,
             app,
             watcher: None,
-            merge_session: None,
+            merge_session: tokio::sync::Mutex::new(None),
             local_history_directory: tokio::sync::OnceCell::new(),
+            git_dir_cache: tokio::sync::OnceCell::new(),
+            common_dir_cache: tokio::sync::OnceCell::new(),
         };
         let root = git.text(&["rev-parse", "--show-toplevel"]).await?;
         git.root = Path::new(root.trim())
@@ -118,20 +122,36 @@ impl Git {
         git_path(&self.root)
     }
 
+    pub(crate) async fn git_dir(&self) -> Result<&PathBuf, String> {
+        self.git_dir_cache
+            .get_or_try_init(|| async {
+                Ok(PathBuf::from(
+                    self.text(&["rev-parse", "--absolute-git-dir"])
+                        .await?
+                        .trim(),
+                ))
+            })
+            .await
+    }
+
+    pub(crate) async fn common_dir(&self) -> Result<&PathBuf, String> {
+        self.common_dir_cache
+            .get_or_try_init(|| async {
+                self.root
+                    .join(self.text(&["rev-parse", "--git-common-dir"]).await?.trim())
+                    .canonicalize()
+                    .map_err(|e| e.to_string())
+            })
+            .await
+    }
+
     pub async fn start_watching(&mut self) -> Result<(), String> {
         let Some(app) = self.app.clone() else {
             return Ok(());
         };
-        let git_dir = PathBuf::from(
-            self.text(&["rev-parse", "--absolute-git-dir"])
-                .await?
-                .trim(),
-        );
-        let common_dir = self
-            .root
-            .join(self.text(&["rev-parse", "--git-common-dir"]).await?.trim())
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
+        let (git_dir, common_dir) = tokio::try_join!(self.git_dir(), self.common_dir())?;
+        let git_dir = git_dir.clone();
+        let common_dir = common_dir.clone();
         let mut paths = vec![self.root.clone()];
         if !git_dir.starts_with(&self.root) {
             paths.push(git_dir);
@@ -169,9 +189,12 @@ impl Git {
         timeout: Duration,
     ) -> Result<Output, String> {
         let started = Instant::now();
-        let label = format!("git {}", args.join(" "));
-        if let Some(app) = &self.app {
-            let _ = app.emit("git-console", &label);
+        let emit_console = should_emit_console(args);
+        if emit_console {
+            if let Some(app) = &self.app {
+                let label = format!("git {}", args.join(" "));
+                let _ = app.emit("git-console", &label);
+            }
         }
         let mut command = Command::new("git");
         command
@@ -245,18 +268,23 @@ impl Git {
             let _ = child.kill().await;
             let _ = child.wait().await;
         }
-        if let Some(app) = &self.app {
-            let _ = app.emit(
-                "git-console",
-                format!(
-                    "  {} ms · {}",
-                    started.elapsed().as_millis(),
-                    output
-                        .as_ref()
-                        .map(|o| o.code.to_string())
-                        .unwrap_or_else(|e| e.clone())
-                ),
-            );
+        if emit_console || output.is_err() {
+            if let Some(app) = &self.app {
+                if !emit_console {
+                    let _ = app.emit("git-console", format!("git {}", args.join(" ")));
+                }
+                let _ = app.emit(
+                    "git-console",
+                    format!(
+                        "  {} ms · {}",
+                        started.elapsed().as_millis(),
+                        output
+                            .as_ref()
+                            .map(|o| o.code.to_string())
+                            .unwrap_or_else(|e| e.clone())
+                    ),
+                );
+            }
         }
         output
     }
@@ -321,11 +349,7 @@ impl Git {
     }
 
     pub async fn bisect_status(&self) -> Result<BisectStatus, String> {
-        let git_dir = PathBuf::from(
-            self.text(&["rev-parse", "--absolute-git-dir"])
-                .await?
-                .trim(),
-        );
+        let git_dir = self.git_dir().await?;
         let start = std::fs::read_to_string(git_dir.join("BISECT_START"))
             .ok()
             .map(|value| value.trim().to_owned())
@@ -394,21 +418,31 @@ impl Git {
     }
 
     pub async fn workspace_summary(&self) -> Result<crate::workspace::RepositorySummary, String> {
-        let (branch, status_bytes) = tokio::try_join!(
-            async { self.execute(&["symbolic-ref", "--quiet", "--short", "HEAD"], None).await },
-            async { self.bytes(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await },
-        )?;
-        let branch = match branch.code {
-            0 => Some(String::from_utf8_lossy(&branch.stdout).trim().to_owned()),
-            1 => None,
-            _ => { branch.checked()?; unreachable!() },
+        let status_bytes = self
+            .bytes(&[
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "-z",
+                "--untracked-files=all",
+            ])
+            .await?;
+        let (_head, branch, changes) = parse_status_v2(&status_bytes)?;
+        let unique = |predicate: fn(&Change) -> bool| {
+            changes
+                .iter()
+                .filter(|change| predicate(change))
+                .map(|change| &change.path)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
         };
-        let changes = parse_status(&status_bytes)?;
-        let unique = |predicate: fn(&Change) -> bool| changes.iter().filter(|change| predicate(change)).map(|change| &change.path).collect::<std::collections::HashSet<_>>().len();
         Ok(crate::workspace::RepositorySummary {
-            root: self.root_string(), branch,
+            root: self.root_string(),
+            branch,
             changed_files: unique(|_| true),
-            staged_files: unique(|change| change.index != ' ' && change.index != '?' && !change.conflict),
+            staged_files: unique(|change| {
+                change.index != ' ' && change.index != '?' && !change.conflict
+            }),
             conflicts: unique(|change| change.conflict),
         })
     }
@@ -417,14 +451,14 @@ impl Git {
         let (status, git_dir, git_version, remotes_text, worktrees_text, autocrlf, commit_gpgsign) =
             tokio::try_join!(
                 self.status(),
-                async { self.text(&["rev-parse", "--absolute-git-dir"]).await },
+                self.git_dir(),
                 async { self.text(&["--version"]).await },
                 async { self.text(&["remote"]).await },
                 async { self.text(&["worktree", "list", "--porcelain"]).await },
                 async { self.execute(&["config", "--get", "core.autocrlf"], None).await },
                 async { self.execute(&["config", "--get", "commit.gpgsign"], None).await },
             )?;
-        let git_dir = git_dir.trim().to_owned();
+        let git_dir = git_dir.to_string_lossy().into_owned();
         let git_version = git_version.trim().to_owned();
         let remote_names = remotes_text
             .lines()
@@ -490,16 +524,8 @@ impl Git {
         })
     }
 
-    pub async fn repository(&self) -> Result<Repository, String> {
-        let (head, branch, git_dir) = tokio::try_join!(
-            self.head(),
-            async { self.execute(&["symbolic-ref", "--quiet", "--short", "HEAD"], None).await },
-            async { self.text(&["rev-parse", "--absolute-git-dir"]).await },
-        )?;
-        let branch =
-            (branch.code == 0).then(|| String::from_utf8_lossy(&branch.stdout).trim().to_owned());
-        let dir = Path::new(git_dir.trim());
-        let operation = if dir.join("rebase-merge").exists() || dir.join("rebase-apply").exists() {
+    fn operation_state(dir: &Path) -> &'static str {
+        if dir.join("rebase-merge").exists() || dir.join("rebase-apply").exists() {
             "rebase"
         } else if dir.join("MERGE_HEAD").exists() {
             "merge"
@@ -509,7 +535,18 @@ impl Git {
             "revert"
         } else {
             "none"
-        };
+        }
+    }
+
+    pub async fn repository(&self) -> Result<Repository, String> {
+        let (head, branch, git_dir) = tokio::try_join!(
+            self.head(),
+            async { self.execute(&["symbolic-ref", "--quiet", "--short", "HEAD"], None).await },
+            self.git_dir(),
+        )?;
+        let branch =
+            (branch.code == 0).then(|| String::from_utf8_lossy(&branch.stdout).trim().to_owned());
+        let operation = Self::operation_state(git_dir);
         Ok(Repository {
             root: self.root_string(),
             name: self
@@ -525,9 +562,18 @@ impl Git {
     }
 
     pub async fn status(&self) -> Result<Status, String> {
-        let (repository, status_bytes, branch_data, stash_data) = tokio::try_join!(
-            self.repository(),
-            async { self.bytes(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await },
+        let (git_dir, status_bytes, branch_data, stash_data) = tokio::try_join!(
+            self.git_dir(),
+            async {
+                self.bytes(&[
+                    "status",
+                    "--porcelain=v2",
+                    "--branch",
+                    "-z",
+                    "--untracked-files=all",
+                ])
+                .await
+            },
             async {
                 self.text(&[
                     "for-each-ref",
@@ -539,7 +585,19 @@ impl Git {
             },
             async { self.text(&["stash", "list", "-z", "--format=%gd%x00%H%x00%gs"]).await },
         )?;
-        let changes = parse_status(&status_bytes)?;
+        let (head, branch, changes) = parse_status_v2(&status_bytes)?;
+        let repository = Repository {
+            root: self.root_string(),
+            name: self
+                .root
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            head,
+            branch,
+            operation: Self::operation_state(git_dir).into(),
+        };
         let branches = branch_data
             .lines()
             .filter_map(|line| {
@@ -1054,6 +1112,62 @@ impl Git {
     }
 }
 
+pub(crate) async fn run_bounded<T, R, F, Fut>(
+    items: Vec<T>,
+    limit: usize,
+    f: F,
+) -> Result<Vec<R>, String>
+where
+    F: Fn(T) -> Fut,
+    Fut: std::future::Future<Output = Result<R, String>>,
+{
+    let total = items.len();
+    if total == 0 {
+        return Ok(Vec::new());
+    }
+    let limit = limit.max(1).min(total);
+    let mut pending = items.into_iter().enumerate();
+    let mut active: Vec<(usize, std::pin::Pin<Box<Fut>>)> = Vec::with_capacity(limit);
+    let mut results: Vec<Option<R>> = (0..total).map(|_| None).collect();
+
+    std::future::poll_fn(|cx| {
+        while active.len() < limit {
+            let Some((idx, item)) = pending.next() else {
+                break;
+            };
+            active.push((idx, Box::pin(f(item))));
+        }
+
+        let mut i = 0;
+        while i < active.len() {
+            match active[i].1.as_mut().poll(cx) {
+                std::task::Poll::Ready(Ok(value)) => {
+                    let (idx, _) = active.swap_remove(i);
+                    results[idx] = Some(value);
+                    if let Some((next_idx, next_item)) = pending.next() {
+                        active.push((next_idx, Box::pin(f(next_item))));
+                    }
+                }
+                std::task::Poll::Ready(Err(err)) => {
+                    active.clear();
+                    return std::task::Poll::Ready(Err(err));
+                }
+                std::task::Poll::Pending => {
+                    i += 1;
+                }
+            }
+        }
+
+        if active.is_empty() {
+            let ordered = std::mem::take(&mut results).into_iter().flatten().collect();
+            std::task::Poll::Ready(Ok(ordered))
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
 fn validate_hash(hash: &str) -> Result<(), String> {
     if (hash.len() == 40 || hash.len() == 64) && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(())
@@ -1086,6 +1200,162 @@ fn validate_path(path: &str) -> Result<(), String> {
     }
 }
 
+fn should_emit_console(args: &[&str]) -> bool {
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index];
+        if arg == "--literal-pathspecs" {
+            index += 1;
+            continue;
+        }
+        if arg == "-C" {
+            index += 2;
+            continue;
+        }
+        break;
+    }
+    let Some(&cmd) = args.get(index) else {
+        return false;
+    };
+    let sub = args.get(index + 1).copied();
+    !matches!(
+        (cmd, sub),
+        ("rev-parse", _)
+            | ("symbolic-ref", _)
+            | ("cat-file", _)
+            | ("ls-tree", _)
+            | ("ls-files", _)
+            | ("check-attr", _)
+            | ("for-each-ref", _)
+            | ("diff-tree", _)
+            | ("check-ref-format", _)
+            | ("rev-list", _)
+            | ("status", _)
+            | ("stash", Some("list"))
+            | ("config", Some("--get" | "--bool" | "--get-regexp" | "--null"))
+            | ("remote", None | Some("-v" | "get-url"))
+    )
+}
+
+fn parse_status_v2(bytes: &[u8]) -> Result<(Option<String>, Option<String>, Vec<Change>), String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "A filename is not UTF-8.")?;
+    let mut records = text.split_terminator('\0');
+    let mut head = None;
+    let mut branch = None;
+    let mut changes = vec![];
+    while let Some(record) = records.next() {
+        if let Some(oid) = record.strip_prefix("# branch.oid ") {
+            if oid != "(initial)" {
+                head = Some(oid.to_owned());
+            }
+            continue;
+        }
+        if let Some(name) = record.strip_prefix("# branch.head ") {
+            if name != "(detached)" {
+                branch = Some(name.to_owned());
+            }
+            continue;
+        }
+        if record.starts_with("# ") {
+            continue;
+        }
+        let mut bytes = record.as_bytes().iter();
+        match bytes.next() {
+            Some(b'1') => {
+                // 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
+                let mut parts = record.splitn(9, ' ');
+                let _kind = parts.next();
+                let xy = parts.next().ok_or("Invalid Git status output.")?;
+                for _ in 0..6 {
+                    parts.next().ok_or("Invalid Git status output.")?;
+                }
+                let path = parts.next().ok_or("Invalid Git status output.")?;
+                let xy_bytes = xy.as_bytes();
+                if xy_bytes.len() != 2 {
+                    return Err("Invalid Git status output.".into());
+                }
+                let index = if xy_bytes[0] == b'.' { ' ' } else { xy_bytes[0] as char };
+                let work_tree = if xy_bytes[1] == b'.' { ' ' } else { xy_bytes[1] as char };
+                changes.push(Change {
+                    path: path.into(),
+                    old_path: None,
+                    index,
+                    work_tree,
+                    conflict: false,
+                });
+            }
+            Some(b'2') => {
+                // 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\0<origPath>
+                let mut parts = record.splitn(10, ' ');
+                let _kind = parts.next();
+                let xy = parts.next().ok_or("Invalid Git status output.")?;
+                for _ in 0..7 {
+                    parts.next().ok_or("Invalid Git status output.")?;
+                }
+                let path = parts.next().ok_or("Invalid Git status output.")?;
+                let old_path = records.next().ok_or("Missing rename source")?.to_owned();
+                let xy_bytes = xy.as_bytes();
+                if xy_bytes.len() != 2 {
+                    return Err("Invalid Git status output.".into());
+                }
+                let index = if xy_bytes[0] == b'.' { ' ' } else { xy_bytes[0] as char };
+                let work_tree = if xy_bytes[1] == b'.' { ' ' } else { xy_bytes[1] as char };
+                changes.push(Change {
+                    path: path.into(),
+                    old_path: Some(old_path),
+                    index,
+                    work_tree,
+                    conflict: false,
+                });
+            }
+            Some(b'u') => {
+                // u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
+                let mut parts = record.splitn(11, ' ');
+                let _kind = parts.next();
+                let xy = parts.next().ok_or("Invalid Git status output.")?;
+                for _ in 0..8 {
+                    parts.next().ok_or("Invalid Git status output.")?;
+                }
+                let path = parts.next().ok_or("Invalid Git status output.")?;
+                let xy_bytes = xy.as_bytes();
+                if xy_bytes.len() != 2 {
+                    return Err("Invalid Git status output.".into());
+                }
+                changes.push(Change {
+                    path: path.into(),
+                    old_path: None,
+                    index: xy_bytes[0] as char,
+                    work_tree: xy_bytes[1] as char,
+                    conflict: true,
+                });
+            }
+            Some(b'?') => {
+                let path = record.strip_prefix("? ").ok_or("Invalid Git status output.")?;
+                changes.push(Change {
+                    path: path.into(),
+                    old_path: None,
+                    index: '?',
+                    work_tree: '?',
+                    conflict: false,
+                });
+            }
+            Some(b'!') => {
+                let path = record.strip_prefix("! ").ok_or("Invalid Git status output.")?;
+                changes.push(Change {
+                    path: path.into(),
+                    old_path: None,
+                    index: '!',
+                    work_tree: '!',
+                    conflict: false,
+                });
+            }
+            _ => return Err("Invalid Git status output.".into()),
+        }
+    }
+    Ok((head, branch, changes))
+}
+
+#[allow(dead_code)]
 fn parse_status(bytes: &[u8]) -> Result<Vec<Change>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "A filename is not UTF-8.")?;
     let mut records = text.split_terminator('\0');

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { open } from '@tauri-apps/plugin-dialog';
-import { call, readSaved } from './api';
+import { call, readSaved, type Status } from './api';
+import { useRepositoryTabSummaries } from './ui/workspace-summaries';
 import { formatRepositoryTabLabel, type RepositoryTab, type WorkspaceMeta } from './state/repositoryTabs';
 import { ActionMenu, Icon, Modal, ToolButton } from './ui/controls';
 import './workspace-tabs.css';
@@ -197,7 +198,8 @@ export function WorkspaceRepositoryBar({
   workspaceMeta,
   root,
   busy,
-  summaries,
+  status,
+  summaries: externalSummaries,
   recent = [],
   onSelect,
   onAdd,
@@ -214,6 +216,7 @@ export function WorkspaceRepositoryBar({
   workspaceMeta: WorkspaceMeta | null;
   root: string;
   busy: boolean;
+  status?: Status | null;
   summaries?: RepositorySummaries;
   recent?: string[];
   onSelect: (root: string) => void;
@@ -227,6 +230,8 @@ export function WorkspaceRepositoryBar({
   onManage: () => void;
   onMultiRepo?: () => void;
 }) {
+  const internalSummaries = useRepositoryTabSummaries(externalSummaries ? [] : tabs, status ?? null);
+  const summaries = externalSummaries ?? internalSummaries;
   const tabButtons = useRef(new Map<string, HTMLButtonElement>());
   const [focusedRoot, setFocusedRoot] = useState(root);
   const [dragRoot, setDragRoot] = useState<string | null>(null);

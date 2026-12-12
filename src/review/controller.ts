@@ -4,6 +4,7 @@ import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { LanguageDescription } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { syntaxTheme } from '../merge/theme';
+import { MergeAnalysis } from '../merge/analysis-client';
 import { buildChanges } from '../shared/intellijDiff';
 import { codeMinimap, minimapRanges, setMinimapRanges, type MinimapRange } from '../ui/minimap';
 import { lineAnchors, mapLine, type LineAnchors } from './line-map';
@@ -66,6 +67,11 @@ export class ReviewController {
   private readonly scrollKey = {};
   private readonly listeners = new Map<Pane, () => void>();
   private readonly themeObserver: MutationObserver;
+  private editDiffTimer: ReturnType<typeof setTimeout> | undefined;
+  private editDiffSeq = 0;
+  private editAnalysis: MergeAnalysis | undefined;
+  private cachedAfterText: string | undefined;
+  private cachedAfterLines: string[] | undefined;
 
   constructor(
     private readonly hosts: Record<Pane, HTMLElement>,
@@ -168,18 +174,7 @@ export class ReviewController {
                   const text = update.state.doc.toString();
                   this.onCurrentChange?.(text);
                   if (!this.large && readable(this.document.after)) {
-                    const beforeText = this.document.after.text.replace(/\r\n/g, '\n');
-                    const changes = buildChanges(beforeText.split('\n'), text.split('\n'));
-                    this.diffs = {
-                      ...this.diffs,
-                      current: { before: beforeText, after: text, changes },
-                    };
-                    this.anchors.current = lineAnchors(
-                      changes,
-                      this.views.after?.state.doc.lines ?? 1,
-                      update.state.doc.lines,
-                    );
-                    if (this.scope === 'current') this.highlight();
+                    this.scheduleCurrentDiff(text, update.state.doc.lines);
                   }
                 }
               }),
@@ -433,10 +428,14 @@ export class ReviewController {
       },
       write: (positions) => {
         if (this.disposed || !this.sync || !positions) return;
+        const applied: typeof positions = [];
         for (const position of positions) {
           if (this.views[position.pane] !== position.target) continue;
           position.target.scrollDOM.scrollTop = position.top;
           position.target.scrollDOM.scrollLeft = position.left;
+          applied.push(position);
+        }
+        for (const position of applied) {
           this.expected.set(position.pane, {
             top: position.target.scrollDOM.scrollTop,
             left: position.target.scrollDOM.scrollLeft,
@@ -476,8 +475,46 @@ export class ReviewController {
     this.onNavigate(this.index);
   }
 
+  private scheduleCurrentDiff(text: string, currentDocLines: number) {
+    if (this.editDiffTimer) clearTimeout(this.editDiffTimer);
+    const seq = ++this.editDiffSeq;
+    this.editDiffTimer = setTimeout(() => {
+      if (this.disposed || seq !== this.editDiffSeq || !readable(this.document.after)) return;
+      if (this.cachedAfterText === undefined) {
+        this.cachedAfterText = this.document.after.text.replace(/\r\n/g, '\n');
+        this.cachedAfterLines = this.cachedAfterText.split('\n');
+      }
+      const beforeText = this.cachedAfterText;
+      const beforeLines = this.cachedAfterLines!;
+      const apply = (changes: ReturnType<typeof buildChanges>) => {
+        if (this.disposed || seq !== this.editDiffSeq) return;
+        this.diffs = {
+          ...this.diffs,
+          current: { before: beforeText, after: text, changes },
+        };
+        this.anchors.current = lineAnchors(
+          changes,
+          this.views.after?.state.doc.lines ?? 1,
+          currentDocLines,
+        );
+        if (this.scope === 'current') this.highlight();
+      };
+      if (typeof Worker !== 'undefined') {
+        if (!this.editAnalysis || this.editAnalysis.isClosed) this.editAnalysis = new MergeAnalysis();
+        void this.editAnalysis
+          .diff(beforeText, text)
+          .then((prepared) => apply(prepared.changes))
+          .catch(() => apply(buildChanges(beforeLines, text.split('\n'))));
+      } else {
+        apply(buildChanges(beforeLines, text.split('\n')));
+      }
+    }, 180);
+  }
+
   destroy() {
     this.disposed = true;
+    if (this.editDiffTimer) clearTimeout(this.editDiffTimer);
+    this.editAnalysis?.close();
     this.themeObserver.disconnect();
     for (const pane of panes) this.remove(pane);
   }
