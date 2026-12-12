@@ -161,13 +161,13 @@ export function AppHeader({
           <span>克隆</span>
         </ToolButton>
         <ToolButton
-          icon="vcs/update"
+          icon="dvcs/branchLabel"
           label="签出标签或提交 SHA"
           disabled={!root || busy}
           onClick={onOpenRevisionInput}
         />
         <ToolButton
-          icon="toolwindows/vcs"
+          icon="vcs/history"
           label="操作恢复与 Reflog"
           disabled={!root || busy}
           onClick={onOpenRecovery}
@@ -175,7 +175,7 @@ export function AppHeader({
           <span>Reflog</span>
         </ToolButton>
         <ToolButton
-          icon="toolwindows/vcs"
+          icon="vcs/cloud"
           label="托管平台 · GitHub / GitLab"
           active={showHosting}
           onClick={onToggleHosting}

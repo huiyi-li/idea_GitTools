@@ -73,7 +73,7 @@ export function WorktreeDialog({ root, onClose, onChanged, onOpen }: {
     </div>
     {entry && <section class="worktree-details">
       {entry.error && <p class="error-text">{entry.error}</p>}
-      <div class="modal-actions">
+      <div class="inline-actions">
         <button disabled={busy || entry.current || entry.bare || entry.dirty === null} onClick={() => {
           setBusy(true);
           void onOpen(entry.path).then(result => { if (result !== false) onClose(); })
@@ -89,7 +89,7 @@ export function WorktreeDialog({ root, onClose, onChanged, onOpen }: {
       </div>
       {confirm === 'remove' && <div class="confirmation" role="group" aria-label="确认删除 Worktree">
         <p>将删除工作区目录 {entry.path}，保留分支 {entry.branch?.replace('refs/heads/', '') || '（Detached）'}。</p>
-        <button disabled={busy} onClick={() => void run(() => call('edit_worktree', { root, entry, action: 'remove', reason: '' }))}>确认删除工作区</button>
+        <button class="navigation-danger" disabled={busy} onClick={() => void run(() => call('edit_worktree', { root, entry, action: 'remove', reason: '' }))}>确认删除工作区</button>
         <button disabled={busy} onClick={() => setConfirm('')}>取消删除</button>
       </div>}
     </section>}
@@ -120,13 +120,13 @@ export function WorktreeDialog({ root, onClose, onChanged, onOpen }: {
             {data?.branches.map(item => <option key={item.full} value={item.hash}>{item.name} · {item.hash.slice(0, 8)}</option>)}
           </select></label>
         </>}
-        <button disabled={busy || !path || (mode !== 'detached' && !branch) || (mode === 'existing' ? !selectedBranch : !base)}>创建工作区</button>
+        <button class="primary" disabled={busy || !path || (mode !== 'detached' && !branch) || (mode === 'existing' ? !selectedBranch : !base)}>创建工作区</button>
       </form>
     </details>
     {confirm === 'prune' && <div class="confirmation">
       <p>清理以下已失效工作区的 Git 管理记录</p>
       <ul>{missing.map(item => <li key={item.path}>{item.path}</li>)}</ul>
-      <button disabled={busy} onClick={() => void run(async () => {
+      <button class="navigation-danger" disabled={busy} onClick={() => void run(async () => {
         const message = await call<string>('prune_worktrees', { root, entries: data?.entries });
         setNotice(message || '已清理失效工作区记录');
       })}>确认清理失效记录</button>

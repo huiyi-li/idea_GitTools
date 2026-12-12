@@ -564,8 +564,23 @@ export function DiffEditors({
         ),
       });
     }
+    let lastDark = dark;
+    const themeObserver =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            if (disposed) return;
+            const nextDark = document.body.classList.contains('ij-dark');
+            if (nextDark === lastDark) return;
+            lastDark = nextDark;
+            const effect = syntaxMode.current.reconfigure(syntaxTheme(nextDark));
+            a.dispatch({ effects: effect });
+            b.dispatch({ effects: effect });
+          })
+        : undefined;
+    themeObserver?.observe(document.body, { attributes: true, attributeFilter: ['class'] });
     return () => {
       disposed = true;
+      themeObserver?.disconnect();
       if (editDiffTimer) clearTimeout(editDiffTimer);
       editAnalysis?.close();
       views.current = [];

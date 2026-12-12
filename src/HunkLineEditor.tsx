@@ -63,9 +63,9 @@ export function HunkLineEditor({ text, selected, disabled, onToggle, onSelect }:
     const view = new EditorView({ parent: parent.current!, doc: text, extensions: [
       EditorState.readOnly.of(true), EditorView.editable.of(false), lineNumbers(), mode.current.of(choices()), patchHighlights,
       EditorView.theme({
-        '&': { height: '320px', fontSize: '12px', backgroundColor: 'var(--bg-editor)', color: 'var(--fg)' },
-        '.cm-scroller': { overflow: 'auto', fontFamily: 'Consolas, monospace' },
-        '.cm-gutters': { backgroundColor: 'var(--bg)', color: 'var(--fg-secondary)', borderRight: '1px solid var(--border)' },
+        '&': { height: '320px', fontSize: 'var(--editor-font-size, 12px)', backgroundColor: 'var(--bg-editor)', color: 'var(--fg)' },
+        '.cm-scroller': { overflow: 'auto', fontFamily: 'var(--font-mono)' },
+        '.cm-gutters': { backgroundColor: 'var(--bg)', color: 'var(--fg-secondary)', borderRight: '1px solid var(--border-subtle)' },
         '.hunk-checkboxes .cm-gutterElement': { padding: '0 5px' },
         '.cm-line': { padding: '0 8px' },
       }),
@@ -76,7 +76,7 @@ export function HunkLineEditor({ text, selected, disabled, onToggle, onSelect }:
   useEffect(() => { editor.current?.dispatch({ effects: mode.current.reconfigure(choices()) }); }, [selected, disabled, text]);
   return <>
     <div class="hunk-line-editor" ref={parent} />
-    <button disabled={disabled} onClick={() => {
+    <button class="hunk-select-range-btn" disabled={disabled} onClick={() => {
       const view = editor.current;
       if (!view) return;
       const offsets = new Set<number>();

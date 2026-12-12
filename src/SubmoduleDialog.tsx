@@ -69,7 +69,7 @@ export function SubmoduleDialog({ root, onClose, onChanged }: { root: string; on
       {confirmation !== null && <section class="confirmation" aria-label="确认更新子模块">
         <p>将初始化并更新{confirmation.length ? `选中的 ${confirmation.length} 个子模块` : '全部子模块'}，包括其嵌套子模块。此操作可能访问网络，不使用强制覆盖。</p>
         {!!confirmation.length && <ul class="utility-paths mono">{confirmation.map(path => <li key={path}>{path}</li>)}</ul>}
-        <div class="modal-actions"><button disabled={locked} onClick={() => setConfirmation(null)}>取消</button><button class="primary" disabled={locked} onClick={() => void update()}>确认更新</button></div>
+        <div class="inline-actions"><button disabled={locked} onClick={() => setConfirmation(null)}>取消</button><button class="primary" disabled={locked} onClick={() => void update()}>确认更新</button></div>
       </section>}
       {error && <p class="error-text" role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}

@@ -72,13 +72,18 @@ export function RemoteDialog({
   return (
     <Modal title="管理远程仓库" busy={busy} onClose={onClose} class="transport-dialog">
       <h2>管理远程仓库</h2>
-      <div class="modal-actions">
+      <div class="inline-actions">
         {remotes.map((remote) => (
-          <button disabled={busy} key={remote.name} onClick={() => select(remote)}>
+          <button
+            class={selected?.name === remote.name ? 'active' : ''}
+            disabled={busy}
+            key={remote.name}
+            onClick={() => select(remote)}
+          >
             {remote.name}
           </button>
         ))}
-        <button disabled={busy} onClick={() => select(null)}>
+        <button class={!selected ? 'active' : ''} disabled={busy} onClick={() => select(null)}>
           新增远程
         </button>
       </div>
@@ -130,11 +135,11 @@ export function RemoteDialog({
           <button type="button" disabled={busy} onClick={onClose}>
             关闭
           </button>
-          <button disabled={busy || !name || !url}>保存远程配置</button>
+          <button class="primary" disabled={busy || !name || !url}>保存远程配置</button>
         </div>
       </form>
       {selected && (
-        <div>
+        <div class="inline-actions">
           <label>
             <input
               type="checkbox"
@@ -144,7 +149,7 @@ export function RemoteDialog({
             />
             确认移除 {selected.name} 及其远程跟踪分支
           </label>
-          <button disabled={busy || !confirm} onClick={() => void edit('remove')}>
+          <button class="navigation-danger" disabled={busy || !confirm} onClick={() => void edit('remove')}>
             移除远程
           </button>
         </div>
@@ -461,7 +466,7 @@ export function TransferDialog({
           </p>
         )}
         {pushFailed && !force && (
-          <div class="modal-actions" aria-label="推送被拒绝快捷处理">
+          <div class="inline-actions" aria-label="推送被拒绝快捷处理">
             <span>推送失败（远程可能包含新提交），可一键更新并自动重推：</span>
             <button
               type="button"
@@ -484,6 +489,7 @@ export function TransferDialog({
             关闭
           </button>
           <button
+            class="primary"
             disabled={
               busy ||
               !remote ||

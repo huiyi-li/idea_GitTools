@@ -116,7 +116,7 @@ export const RepositorySidebar = memo(function RepositorySidebar({
           )}
         </button>
         <div class="branch-actions">
-          <ToolButton icon="general/save" label={favoriteSet.has(item.full) ? `取消收藏 ${item.name}` : `收藏 ${item.name}`} active={favoriteSet.has(item.full)} disabled={busy} onClick={() => toggleFavorite(item.full)} />
+          <ToolButton icon="general/star" label={favoriteSet.has(item.full) ? `取消收藏 ${item.name}` : `收藏 ${item.name}`} active={favoriteSet.has(item.full)} disabled={busy} onClick={() => toggleFavorite(item.full)} />
           <ActionMenu label={`分支操作 ${item.name}`} disabled={busy} contextPoint={context?.branch === item.full ? context.point : undefined}>
             {() => (
               <>
@@ -237,7 +237,7 @@ export const RepositorySidebar = memo(function RepositorySidebar({
               <span class="tree-hint">当前分支</span>
             </button>
             {!!favorites.length && <details class="tree-group" open>
-              <summary><Icon name="general/chevronRight" class="tree-chevron" /><Icon name="general/save" />收藏分支<span class="tree-hint">{favorites.length}</span></summary>
+              <summary><Icon name="general/chevronRight" class="tree-chevron" /><Icon name="general/star" />收藏分支<span class="tree-hint">{favorites.length}</span></summary>
               {favoriteBranches.map((item) => (
                 <button class={`branch-item ${branch === item.full ? 'active' : ''}`} key={`favorite-${item.full}`} onClick={() => onFilter(item.full)}>
                   <Icon name={item.current ? 'general/greenCheckmark' : 'dvcs/branchLabel'} /><span class="ellipsis">{item.name}</span>

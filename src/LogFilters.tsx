@@ -89,7 +89,7 @@ export function LogFilterPanel({ root, filters, search, branch, onApply }: {
       </div>
       <p id="content-search-help" class="muted">文本模式查找内容出现次数改变的提交（Git -S）；正则模式匹配新增／删除行（Git -G，POSIX 扩展正则）。沿用 Git 的忽略大小写规则，合并提交与第一父提交比较。留空不限制代码内容，大仓库建议同时限定路径。</p>
       <div class="filter-actions">
-        <button type="submit">应用筛选</button>
+        <button type="submit" class="primary">应用筛选</button>
         <button type="button" onClick={() => { setDraft(EMPTY_FILTERS); setError(''); onApply(EMPTY_FILTERS, '', ''); }}>清除所有筛选</button>
         <input aria-label="筛选名称" placeholder="保存当前筛选" value={name} maxLength={80} onInput={event => setName(event.currentTarget.value)} />
         <button type="button" disabled={!name.trim()} onClick={() => {

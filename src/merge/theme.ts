@@ -10,13 +10,13 @@ import { tags as t } from '@lezer/highlight';
 export const editorTheme: Extension = EditorView.theme({
   '&': {
     height: '100%',
-    fontSize: '13px',
+    fontSize: 'var(--editor-font-size, 13px)',
     backgroundColor: 'var(--mg-editor-bg)',
     color: 'var(--mg-editor-fg)',
   },
   '.cm-scroller': {
-    fontFamily: "'JetBrains Mono', Menlo, Consolas, monospace",
-    lineHeight: '20px',
+    fontFamily: "var(--font-mono, 'JetBrains Mono', Menlo, Consolas, monospace)",
+    lineHeight: 'var(--editor-line-height, 20px)',
   },
   '.cm-content': { padding: '0', caretColor: 'var(--mg-caret)' },
   '.cm-line': { padding: '0 8px 0 6px' },

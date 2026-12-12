@@ -148,6 +148,18 @@ export const MergeEditor = forwardRef<
   useEffect(() => {
     controller.current?.setLocked(busy);
   }, [busy, data.id]);
+  useEffect(() => {
+    if (typeof MutationObserver === 'undefined') return;
+    let lastDark = document.body.classList.contains('ij-dark');
+    const observer = new MutationObserver(() => {
+      const nextDark = document.body.classList.contains('ij-dark');
+      if (nextDark === lastDark) return;
+      lastDark = nextDark;
+      controller.current?.setDark(nextDark);
+    });
+    observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, []);
   return (
     <div class="merge-editor mg-root">
       {data.large && <div class="message notice-message">大文件模式 · 行级合并</div>}

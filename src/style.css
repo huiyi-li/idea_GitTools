@@ -1627,7 +1627,18 @@ input[type='checkbox'] {
 }
 .inline-actions button:not(.primary):not(.navigation-danger),
 .modal-actions button:not(.primary):not(.navigation-danger),
-.welcome-actions button:not(.primary):not(.navigation-danger) {
+.welcome-actions button:not(.primary):not(.navigation-danger),
+.filter-actions button:not(.primary):not(.navigation-danger),
+.saved-filters button:not(.primary):not(.navigation-danger),
+.confirmation button:not(.primary):not(.navigation-danger),
+.ignore-path-form button:not(.primary):not(.navigation-danger),
+.ignore-pattern-form button:not(.primary):not(.navigation-danger),
+.ignore-rules-editor button:not(.primary):not(.navigation-danger),
+.transport-form > button:not(.primary):not(.navigation-danger),
+.recovery-actions button:not(.primary):not(.navigation-danger),
+.reflog-entry button:not(.primary):not(.navigation-danger),
+.recovery-create button:not(.primary):not(.navigation-danger),
+.hunk-select-range-btn {
   min-height: 28px;
   padding: 4px 12px;
   border: 1px solid var(--border-control);
@@ -1636,9 +1647,27 @@ input[type='checkbox'] {
 }
 .inline-actions button:not(.primary):not(.navigation-danger):hover:not(:disabled),
 .modal-actions button:not(.primary):not(.navigation-danger):hover:not(:disabled),
-.welcome-actions button:not(.primary):not(.navigation-danger):hover:not(:disabled) {
+.welcome-actions button:not(.primary):not(.navigation-danger):hover:not(:disabled),
+.filter-actions button:not(.primary):not(.navigation-danger):hover:not(:disabled),
+.saved-filters button:not(.primary):not(.navigation-danger):hover:not(:disabled),
+.confirmation button:not(.primary):not(.navigation-danger):hover:not(:disabled),
+.ignore-path-form button:not(.primary):not(.navigation-danger):hover:not(:disabled),
+.ignore-pattern-form button:not(.primary):not(.navigation-danger):hover:not(:disabled),
+.ignore-rules-editor button:not(.primary):not(.navigation-danger):hover:not(:disabled),
+.transport-form > button:not(.primary):not(.navigation-danger):hover:not(:disabled),
+.recovery-actions button:not(.primary):not(.navigation-danger):hover:not(:disabled),
+.reflog-entry button:not(.primary):not(.navigation-danger):hover:not(:disabled),
+.recovery-create button:not(.primary):not(.navigation-danger):hover:not(:disabled),
+.hunk-select-range-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   border-color: var(--fg-secondary);
+}
+.inline-actions button.active,
+.inline-actions button[aria-pressed='true'],
+.saved-filters button.active {
+  background: var(--bg-selection);
+  border-color: var(--accent);
+  color: var(--fg-strong);
 }
 @media (max-width: 1100px) {
   .header-actions .tool-button > span:not(.ui-icon) {
@@ -1655,6 +1684,36 @@ input[type='checkbox'] {
 .log-filter-panel { padding: 10px 12px; background: var(--bg); border-bottom: 1px solid var(--border); }
 .log-filter-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
 .log-filter-fields label { display: grid; gap: 5px; color: var(--fg-info); font-size: 12px; }
+.log-filter-fields label.checkbox-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: end;
+  min-height: 26px;
+  color: var(--fg);
+  cursor: pointer;
+}
+.log-filter-fields label.checkbox-field input[type='checkbox'] {
+  width: auto;
+  margin: 0;
+}
+.local-history-preview {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-editor);
+}
+.local-history-preview pre {
+  margin: 8px 0 0;
+  max-height: 40vh;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre;
+  user-select: text;
+}
 .log-filter-fields input, .filter-actions input { min-width: 0; width: 100%; }
 .filter-actions, .saved-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .filter-actions input { max-width: 180px; }
@@ -1746,7 +1805,7 @@ input[type='checkbox'] {
 .utility-details { margin-top: 16px; }
 .utility-details summary { cursor: pointer; padding: 6px 0; }
 .utility-paths { padding-left: 24px; overflow-wrap: anywhere; max-height: 120px; overflow-y: auto; }
-.bisect-results { display: flex; flex-wrap: wrap; gap: 8px; }
+.bisect-results { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .bisect-results > button { border-color: var(--border-control); padding: 7px 14px; }
 .bisect-dialog .transport-form input { width: 100%; min-width: 0; }
 .workspace-scan-form { margin-top: 18px; }

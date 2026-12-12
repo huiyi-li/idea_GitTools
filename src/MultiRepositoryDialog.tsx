@@ -179,7 +179,7 @@ export function MultiRepositoryDialog({
         <button type="button" class="ui-segmented-option" disabled={busy} aria-pressed={tab === 'branches'} aria-checked={tab === 'branches'} onClick={() => setTab('branches')}>跨仓库同步分支</button>
         <button type="button" class="ui-segmented-option" disabled={busy} aria-pressed={tab === 'log'} aria-checked={tab === 'log'} onClick={() => setTab('log')}>提交记录</button>
       </div>
-      <form class="modal-actions" onSubmit={event => { event.preventDefault(); addRoot(); }}>
+      <form class="inline-actions" onSubmit={event => { event.preventDefault(); addRoot(); }}>
         <input aria-label="添加仓库路径" value={newRoot} disabled={busy} onInput={event => setNewRoot(event.currentTarget.value)} placeholder="添加仓库绝对路径" />
         <button type="submit" disabled={busy || !newRoot.trim()}>添加仓库</button>
         {missingWorkspaceRoots.length > 0 && (
@@ -202,7 +202,7 @@ export function MultiRepositoryDialog({
       </div>
       {tab === 'sync' && <div class="transport-form">
         <label>操作<select value={action} disabled={busy} onChange={event => setAction(event.currentTarget.value as typeof action)}><option value="fetch">Fetch</option><option value="pull">Pull</option><option value="push">Push</option></select></label>
-        <button disabled={busy || !roots.length} onClick={() => void sync()}>执行到列表中的仓库</button>
+        <button class="primary" disabled={busy || !roots.length} onClick={() => void sync()}>执行到列表中的仓库</button>
         <div class="hunk-list">{result.map((line, index) => <pre key={index}>{line}</pre>)}</div>
       </div>}
       {tab === 'branches' && (
@@ -220,7 +220,7 @@ export function MultiRepositoryDialog({
             ))}
           </div>
           {sharedBranches.length > 0 && (
-            <div class="modal-actions" aria-label="共有分支快捷选择">
+            <div class="inline-actions" aria-label="共有分支快捷选择">
               <span class="muted">点击选择分支：</span>
               {sharedBranches.slice(0, 16).map(([b, count]) => (
                 <button
@@ -238,7 +238,7 @@ export function MultiRepositoryDialog({
               ))}
             </div>
           )}
-          <div class="modal-actions">
+          <div class="inline-actions">
             <label>
               批量分支操作
               <select
@@ -287,7 +287,7 @@ export function MultiRepositoryDialog({
       )}
       {tab === 'log' && <>
         <form
-          class="modal-actions"
+          class="inline-actions"
           onSubmit={(event) => {
             event.preventDefault();
             void loadLog(logSearch, logBranch);
@@ -326,7 +326,7 @@ export function MultiRepositoryDialog({
         {selectedCommit && <section class="confirmation">
           <p class="mono selectable">已选择 {selectedCommit.commit.hash.slice(0, 8)} · {selectedCommit.root}</p>
           {!canEdit && <p>此仓库不是当前打开的仓库。请先在主窗口打开它，再操作提交历史。</p>}
-          <div class="modal-actions">
+          <div class="inline-actions">
             {onOpenCommit && (
               <button
                 type="button"
@@ -340,7 +340,7 @@ export function MultiRepositoryDialog({
             <button class="navigation-danger" disabled={busy || loading || !canEdit} onClick={() => setConfirmation('drop')}>删除选中提交…</button>
           </div>
           {confirmation && <div aria-label="确认多仓库历史操作"><p>{confirmation === 'drop' ? '这会重写当前仓库的提交历史。确认删除所选提交？' : '确认把所选提交的修改提取到当前仓库的工作区？'}</p>
-            <div class="modal-actions"><button disabled={busy} onClick={() => setConfirmation(null)}>取消</button><button disabled={busy || loading || !canEdit} onClick={() => void applySelected()}>确认执行</button></div>
+            <div class="inline-actions"><button disabled={busy} onClick={() => setConfirmation(null)}>取消</button><button class={confirmation === 'drop' ? 'navigation-danger' : 'primary'} disabled={busy || loading || !canEdit} onClick={() => void applySelected()}>确认执行</button></div>
           </div>}
         </section>}
       </>}

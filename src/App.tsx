@@ -1355,20 +1355,20 @@ export function App() {
       { id: 'fetch', label: 'Fetch 获取远程更新', category: '远程同步', keywords: 'fetch remote', icon: 'vcs/fetch', disabled: !root || !!busy, run: () => setTransfer('fetch') },
       { id: 'push', label: 'Push 推送提交', category: '远程同步', keywords: 'push remote', icon: 'vcs/push', disabled: !root || !!busy, run: () => setTransfer('push') },
       { id: 'refresh', label: '刷新仓库状态与日志', category: '仓库', keywords: 'refresh reload', shortcut: 'F5', icon: 'general/refresh', disabled: !root || !!busy, run: () => void perform('刷新', () => refresh(undefined, false, true)) },
-      { id: 'shelves', label: 'Shelf 管理（独立 Patch 搁置与回收站）', category: '储藏与补丁', keywords: 'shelf unshelve patch', icon: 'vcsimpl/stash', disabled: !root || !!busy, run: () => openManager('shelves') },
+      { id: 'shelves', label: 'Shelf 管理（独立 Patch 搁置与回收站）', category: '储藏与补丁', keywords: 'shelf unshelve patch', icon: 'vcs/shelf', disabled: !root || !!busy, run: () => openManager('shelves') },
       { id: 'stashes', label: 'Git Stash 储藏管理', category: '储藏与补丁', keywords: 'stash pop apply', icon: 'vcsimpl/stash', disabled: !root || !!busy, run: () => openManager('stashes') },
       { id: 'branches', label: '分支、标签与 Stash 管理', category: '分支', keywords: 'branch tag', icon: 'dvcs/branchLabel', disabled: !root || !!busy, run: () => openManager('branches') },
       { id: 'multi-repo', label: '多仓库同步、跨仓分支控制与聚合日志', category: '多仓库', keywords: 'multi repo sync branch', icon: 'nodes/folder', disabled: !root || !!busy, run: () => setShowMultiRepository(true) },
-      { id: 'remotes', label: '管理远程仓库 (Remotes)', category: '远程同步', keywords: 'remote origin url', icon: 'vcs/fetch', disabled: !root || !!busy, run: () => setShowRemotes(true) },
+      { id: 'remotes', label: '管理远程仓库 (Remotes)', category: '远程同步', keywords: 'remote origin url', icon: 'vcs/cloud', disabled: !root || !!busy, run: () => setShowRemotes(true) },
       { id: 'worktrees', label: 'Worktree 多工作树管理', category: '仓库', keywords: 'worktree', icon: 'nodes/folder', disabled: !root || !!busy, run: () => setShowWorktrees(true) },
-      { id: 'interactive', label: '交互式 Rebase', category: '历史', keywords: 'rebase squash fixup reword', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => { setInteractiveBase(''); setInteractiveAction(undefined); setShowInteractive(true); } },
-      { id: 'file-history', label: '文件历史、Blame 与选区演变 (git log -L)', category: '历史', keywords: 'history blame selection', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => { setFileHistoryTab('history'); setFileHistoryRevision(target?.revision ?? null); setFileHistory(true); } },
+      { id: 'interactive', label: '交互式 Rebase', category: '历史', keywords: 'rebase squash fixup reword', icon: 'vcs/merge', disabled: !root || !!busy, run: () => { setInteractiveBase(''); setInteractiveAction(undefined); setShowInteractive(true); } },
+      { id: 'file-history', label: '文件历史、Blame 与选区演变 (git log -L)', category: '历史', keywords: 'history blame selection', icon: 'vcs/history', disabled: !root || !!busy, run: () => { setFileHistoryTab('history'); setFileHistoryRevision(target?.revision ?? null); setFileHistory(true); } },
       { id: 'revision-tree', label: '浏览提交时刻完整仓库文件树', category: '历史', keywords: 'tree revision ls-tree', icon: 'nodes/folder', disabled: !root || !!busy, run: () => { setFileHistoryTab('tree'); setFileHistoryRevision(selected ?? status?.repository.head ?? 'HEAD'); setFileHistory(true); } },
-      { id: 'local-history', label: 'Local History 本地历史快照', category: '历史', keywords: 'local history snapshot', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => setLocalHistoryPath('') },
-      { id: 'recovery', label: '操作恢复与 Reflog', category: '历史', keywords: 'reflog recovery', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => setShowRecovery(true) },
+      { id: 'local-history', label: 'Local History 本地历史快照', category: '历史', keywords: 'local history snapshot', icon: 'vcs/history', disabled: !root || !!busy, run: () => setLocalHistoryPath('') },
+      { id: 'recovery', label: '操作恢复与 Reflog', category: '历史', keywords: 'reflog recovery', icon: 'general/undo', disabled: !root || !!busy, run: () => setShowRecovery(true) },
       { id: 'ignore', label: '忽略规则 (.gitignore) 管理', category: '仓库', keywords: 'gitignore ignore', icon: 'toolwindows/commit', disabled: !root || !!busy, run: () => setIgnorePath('') },
       { id: 'diagnostics', label: 'Git 诊断信息', category: '诊断', keywords: 'diagnostics doctor', icon: 'general/settings', disabled: !root || !!busy, run: () => setShowDiagnostics(true) },
-      { id: 'bisect', label: 'Git Bisect 二分排错', category: '诊断', keywords: 'bisect', icon: 'toolwindows/vcs', disabled: !root || !!busy, run: () => setShowBisect(true) },
+      { id: 'bisect', label: 'Git Bisect 二分排错', category: '诊断', keywords: 'bisect', icon: 'general/search', disabled: !root || !!busy, run: () => setShowBisect(true) },
       { id: 'submodules', label: 'Submodule 子模块管理', category: '仓库', keywords: 'submodule', icon: 'nodes/folder', disabled: !root || !!busy, run: () => setShowSubmodules(true) },
       ...(status?.branches
         .filter((b) => !b.remote && !b.current)
@@ -1884,7 +1884,7 @@ export function App() {
                       onClick={() => setDialog({ kind: 'stash', value: 'Work in progress' })}
                     />
                     <ToolButton
-                      icon="vcsimpl/stash"
+                      icon="vcs/shelf"
                       label="保存到 Shelf"
                       disabled={!!busy || !status.changes.length || !status.repository.head || !!conflicts.length}
                       onClick={() => setDialog({ kind: 'shelf', value: 'Work in progress' })}

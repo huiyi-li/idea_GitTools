@@ -119,11 +119,11 @@ export function TransportProgress({
         >
           <p class="mono">{progress.prompt.message}</p>
           {progress.prompt.confirmation ? (
-            <div class="modal-actions">
+            <div class="inline-actions">
               <button type="button" disabled={answering} onClick={() => void respond('no')}>
                 拒绝连接
               </button>
-              <button type="button" disabled={answering} onClick={() => void respond('yes')}>
+              <button type="button" class="primary" disabled={answering} onClick={() => void respond('yes')}>
                 确认主机指纹
               </button>
             </div>

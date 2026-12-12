@@ -23,7 +23,7 @@ button.navigation-danger:hover:not(:disabled) {
 .recovery-scroll { overflow: auto; min-height: 80px; }
 .recovery-record { padding: 12px; margin-bottom: 10px; border: 1px solid var(--border-subtle); border-radius: 6px; }
 .recovery-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.recovery-create { padding-top: 12px; }
+.recovery-create { padding-top: 12px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .reflog-entry { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border-subtle); }
 .reflog-entry > span:nth-child(2) { flex: 1; min-width: 160px; overflow-wrap: anywhere; }
 .navigation-operation-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 16px; background: var(--bg-banner-info); border-bottom: 1px solid var(--border-subtle); }

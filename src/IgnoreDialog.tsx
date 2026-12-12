@@ -131,7 +131,7 @@ export function IgnoreDialog({ root, initialPath, onClose, onChanged }: {
           <option value="custom">自定义规则</option>
         </select></label>
         <label>写入根 .gitignore 的规则<input aria-label="忽略规则" value={pattern} disabled={disabled} maxLength={4096} onInput={event => { setPattern(event.currentTarget.value); setPatternKind('custom'); }} /></label>
-        <button disabled={disabled || !pattern.trim()} onClick={() => void apply('append')}>添加忽略规则</button>
+        <button class="primary" disabled={disabled || !pattern.trim()} onClick={() => void apply('append')}>添加忽略规则</button>
       </div>
       {!!data.trackedCount && <div class="ignore-untrack">
         <button disabled={disabled} onClick={() => setConfirm(true)}>停止跟踪并保留文件…</button>
@@ -139,7 +139,7 @@ export function IgnoreDialog({ root, initialPath, onClose, onChanged }: {
           <p>将从暂存区移除 {data.trackedCount} 个文件，提交后生效。磁盘文件会保留。</p>
           <ul>{data.trackedPaths.map(path => <li key={path}>{path}</li>)}</ul>
           {data.trackedCount > data.trackedPaths.length && <p>另有 {data.trackedCount - data.trackedPaths.length} 个文件</p>}
-          <button disabled={disabled} onClick={() => void apply('untrack', data, '')}>确认停止跟踪</button>
+          <button class="navigation-danger" disabled={disabled} onClick={() => void apply('untrack', data, '')}>确认停止跟踪</button>
           <button disabled={busy} onClick={() => setConfirm(false)}>取消</button>
         </div>}
       </div>}
