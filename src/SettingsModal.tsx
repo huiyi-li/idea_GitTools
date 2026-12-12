@@ -66,8 +66,12 @@ export function SettingsModal({
   const [updaterAutoDownload, setUpdaterAutoDownload] = useSetting('updaterAutoDownload');
 
   const q = query.trim().toLowerCase();
-  const matches = (...keywords: string[]) =>
-    !q || keywords.some((kw) => kw.toLowerCase().includes(q));
+  let matchedAny = false;
+  const matches = (...keywords: string[]) => {
+    const hit = !q || keywords.some((kw) => kw.toLowerCase().includes(q));
+    if (hit && q) matchedAny = true;
+    return hit;
+  };
   const showSection = (id: SettingsSection) => (q ? true : section === id);
 
   return (
@@ -117,7 +121,7 @@ export function SettingsModal({
                 <span>恢复默认设置</span>
               </button>
             ) : (
-              <div class="modal-actions">
+              <div class="inline-actions">
                 <button
                   type="button"
                   onClick={() => setConfirmReset(false)}
@@ -463,6 +467,9 @@ export function SettingsModal({
                 )}
               </section>
             )}
+          {q && !matchedAny && (
+            <div class="empty">未找到与“{query.trim()}”匹配的设置项</div>
+          )}
         </main>
       </div>
     </Modal>

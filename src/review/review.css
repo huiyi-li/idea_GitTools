@@ -1,7 +1,7 @@
 .commit-review-loading {
   position: fixed;
   inset: 0;
-  z-index: 20;
+  z-index: 80;
   display: grid;
   place-items: center;
   background: var(--bg);
@@ -54,10 +54,11 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 8px;
-  width: 100%;
+  padding: 6px 8px;
+  width: calc(100% - 8px);
+  margin: 1px 4px;
   text-align: left;
-  border-radius: 0;
+  border-radius: 4px;
 }
 .review-files > button.selected {
   background: var(--bg-selection);
@@ -117,8 +118,10 @@
   flex-shrink: 0;
 }
 .review-error {
-  padding: 8px 10px;
+  padding: 8px 12px;
   color: var(--fg-error);
+  background: var(--bg-banner-error);
+  border-bottom: 1px solid var(--border-subtle);
 }
 .review-error button {
   margin-left: 10px;

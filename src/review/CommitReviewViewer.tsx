@@ -330,7 +330,7 @@ export default function CommitReviewViewer({
               onClick={() => selectFile(change.path)}
             >
               <FileIcon path={change.path} />
-              <span class="file-status">{change.index}</span>
+              <span class={`file-status status-${change.index === 'A' ? 'added' : change.index === 'D' ? 'deleted' : change.index === 'R' ? 'renamed' : 'modified'}`}>{change.index}</span>
               <span class="ellipsis">{change.path}</span>
             </button>
           ))}

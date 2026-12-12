@@ -123,6 +123,7 @@ export function CommitContextMenu({
       </button>
       <button
         role="menuitem"
+        class="menu-item-danger"
         disabled={busy || !status?.repository.branch || status.repository.operation !== 'none'}
         onClick={() => onPreviewNavigation(commit.hash, 'reset')}
       >
@@ -131,6 +132,7 @@ export function CommitContextMenu({
       <hr />
       <button
         role="menuitem"
+        class="menu-item-danger"
         disabled={
           busy ||
           !commit.parents[0] ||
@@ -165,6 +167,7 @@ export function CommitContextMenu({
       </button>
       <button
         role="menuitem"
+        class="menu-item-danger"
         disabled={historyDisabled}
         onClick={() => onOpenInteractive(commit, 'drop')}
       >

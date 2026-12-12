@@ -123,8 +123,8 @@ body.ij-light {
   --diff-cursor: #3574f0;
   --graph-saturation: 0.6;
   --graph-brightness: 0.7;
-  --scrollbar: #0000001f;
-  --scrollbar-hover: #00000033;
+  --scrollbar: #0000002e;
+  --scrollbar-hover: #00000048;
   --shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
   color-scheme: light;
 }
@@ -186,16 +186,17 @@ a:hover,
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-thumb {
   background: var(--scrollbar);
-  border-radius: 5px;
+  border-radius: 4px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
-::-webkit-scrollbar-thumb:hover {
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
   background: var(--scrollbar-hover);
   background-clip: content-box;
 }

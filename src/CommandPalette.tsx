@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useI18n } from './i18n';
 import { Icon, Modal } from './ui/controls';
 import { Kbd } from './ui/primitives';
@@ -25,6 +25,7 @@ export function CommandPalette({
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -38,6 +39,11 @@ export function CommandPalette({
   useEffect(() => {
     setActiveIndex(0);
   }, [query]);
+
+  useEffect(() => {
+    const el = listRef.current?.children[activeIndex] as HTMLElement | undefined;
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeIndex, filtered.length]);
 
   function runCommand(cmd?: PaletteCommand) {
     if (!cmd) return;
@@ -72,7 +78,7 @@ export function CommandPalette({
         />
         <Kbd>Esc</Kbd>
       </div>
-      <div class="command-palette-list" role="listbox" aria-label="匹配命令列表">
+      <div ref={listRef} class="command-palette-list" role="listbox" aria-label="匹配命令列表">
         {filtered.map((cmd, idx) => (
           <button
             key={cmd.id}

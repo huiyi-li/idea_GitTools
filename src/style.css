@@ -40,7 +40,7 @@ button.primary {
   padding: 5px 16px;
 }
 button.primary:hover:not(:disabled) {
-  background: #467ff2;
+  background: color-mix(in srgb, var(--accent) 88%, #ffffff);
 }
 input:not([type='checkbox']),
 textarea,
@@ -190,7 +190,7 @@ input[type='checkbox'] {
 }
 .action-popup {
   position: fixed;
-  z-index: 50;
+  z-index: 1200;
   font-size: 12px;
   max-height: calc(100vh - 16px);
   overflow: auto;
@@ -214,6 +214,12 @@ input[type='checkbox'] {
 }
 .action-popup > label:hover {
   background: var(--bg-action-hover);
+}
+.action-popup > button.menu-item-danger {
+  color: var(--fg-error);
+}
+.action-popup > button.menu-item-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fg-error) 14%, transparent);
 }
 .action-popup hr {
   border: 0;
@@ -1396,7 +1402,7 @@ input[type='checkbox'] {
   user-select: text;
 }
 .statusbar {
-  height: 25px;
+  height: 26px;
   padding: 0 10px;
   flex: none;
   display: flex;
@@ -1404,7 +1410,7 @@ input[type='checkbox'] {
   gap: 14px;
   font-size: 11px;
   color: var(--fg-info);
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border-subtle);
 }
 .statusbar > span:first-child {
   display: flex;
@@ -1416,9 +1422,9 @@ input[type='checkbox'] {
 }
 .statusbar button {
   font-size: 11px;
-  height: 23px;
-  padding: 1px 6px;
-  border-radius: 0;
+  height: 22px;
+  padding: 1px 7px;
+  border-radius: 4px;
 }
 .statusbar button.active {
   background: var(--bg-action-pressed);
@@ -1427,19 +1433,24 @@ input[type='checkbox'] {
   color: var(--fg-link);
 }
 .status-dot {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--fg-success);
 }
+@keyframes status-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
 .status-dot.working {
   background: var(--accent);
+  animation: status-pulse 1.2s ease-in-out infinite;
 }
 .console {
   height: 175px;
   min-height: 100px;
   flex: none;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
 }
@@ -1447,13 +1458,20 @@ input[type='checkbox'] {
   margin: 0;
   padding: 8px 12px;
   overflow: auto;
-  font:
-    11px/17px Consolas,
-    monospace;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 17px;
   flex: 1;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   background: var(--bg-editor);
+}
+.welcome-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 .welcome {
   flex: 1;
@@ -1600,16 +1618,25 @@ input[type='checkbox'] {
   padding-top: 14px;
   border-top: 1px solid var(--border-subtle);
 }
-.modal-actions button:not(.primary),
-.welcome-actions button:not(.primary) {
-  min-height: 30px;
-  padding: 4px 14px;
+.inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+}
+.inline-actions button:not(.primary):not(.navigation-danger),
+.modal-actions button:not(.primary):not(.navigation-danger),
+.welcome-actions button:not(.primary):not(.navigation-danger) {
+  min-height: 28px;
+  padding: 4px 12px;
   border: 1px solid var(--border-control);
   background: var(--bg-input);
   border-radius: 5px;
 }
-.modal-actions button:not(.primary):hover:not(:disabled),
-.welcome-actions button:not(.primary):hover:not(:disabled) {
+.inline-actions button:not(.primary):not(.navigation-danger):hover:not(:disabled),
+.modal-actions button:not(.primary):not(.navigation-danger):hover:not(:disabled),
+.welcome-actions button:not(.primary):not(.navigation-danger):hover:not(:disabled) {
   background: var(--bg-hover);
   border-color: var(--fg-secondary);
 }
@@ -1656,15 +1683,16 @@ input[type='checkbox'] {
 .transport-log { max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; background: var(--bg-editor); }
 .transport-auth { padding: 12px; border: 1px solid var(--border); }
 .hunk-list { max-height: 55vh; overflow: auto; }
-.hunk-item { border: 1px solid var(--border); margin: 10px 0; padding: 8px; }
-.hunk-item pre { overflow: auto; margin: 0; white-space: pre; }
-.hunk-line-editor { margin: 10px 0; border: 1px solid var(--border); }
+.hunk-item { border: 1px solid var(--border-subtle); border-radius: 6px; margin: 10px 0; padding: 10px; background: var(--bg-editor); }
+.hunk-item pre { overflow: auto; margin: 0; white-space: pre; font-family: var(--font-mono); font-size: 12px; }
+.hunk-line-editor { margin: 10px 0; border: 1px solid var(--border-subtle); border-radius: 6px; overflow: hidden; }
 .hunk-checkboxes input[type="checkbox"] { width: 14px; height: 14px; margin: 0; vertical-align: middle; }
-.hunk-addition { background: #258b3522; }
-.hunk-deletion { background: #d43b3b22; }
-.blame-table { border-collapse: collapse; width: 100%; }
+.hunk-addition { background: var(--diff-insert-bg); }
+.hunk-deletion { background: var(--diff-delete-bg); }
+.blame-table { border-collapse: collapse; width: 100%; font-family: var(--font-mono); font-size: 12px; }
+.blame-table tr:hover { background: var(--bg-row-hover); }
 .blame-table td { padding: 2px 8px; vertical-align: top; white-space: nowrap; }
-.blame-table pre { margin: 0; }
+.blame-table pre { margin: 0; font-family: var(--font-mono); }
 .multi-commit-row {
   width: 100%;
   display: block;
@@ -1734,9 +1762,6 @@ input[type='checkbox'] {
 .workspace-folder { max-width: 30vw; }
 .workspace-repository-bar label { display: flex; align-items: center; gap: 8px; }
 .workspace-repository-bar select { min-width: 180px; max-width: 35vw; color: var(--fg); background: var(--bg-input); border: 1px solid var(--border-control); border-radius: 4px; padding: 5px 8px; }
-.commit-repository-boundary { display: grid; gap: 5px; padding: 9px; border: 1px solid var(--border-control); border-left: 3px solid var(--accent); border-radius: 4px; font-size: 12px; }
-.commit-repository-boundary span { overflow-wrap: anywhere; }
-.commit-repository-boundary small { color: var(--fg-info); }
 @media (max-width: 600px) {
   .modal.utility-dialog { padding: 14px; }
   .diagnostics-grid { grid-template-columns: minmax(96px, max-content) minmax(0, 1fr); gap: 8px; }

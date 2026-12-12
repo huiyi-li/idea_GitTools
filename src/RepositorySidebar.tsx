@@ -152,7 +152,7 @@ export const RepositorySidebar = memo(function RepositorySidebar({
                 </button>
                 <hr />
                 {!item.remote && <button disabled={status.repository.operation !== 'none'} onClick={() => onEdit(item, 'rename')}>重命名分支…</button>}
-                <button disabled={item.current || status.repository.operation !== 'none'} onClick={() => onEdit(item, 'delete')}>{item.remote ? '删除远程分支…' : '删除本地分支…'}</button>
+                <button class="menu-item-danger" disabled={item.current || status.repository.operation !== 'none'} onClick={() => onEdit(item, 'delete')}>{item.remote ? '删除远程分支…' : '删除本地分支…'}</button>
               </>
             )}
           </ActionMenu>
@@ -297,7 +297,7 @@ export const RepositorySidebar = memo(function RepositorySidebar({
                       <button onClick={() => onManageStash(stash)}>取消储藏／恢复到新分支…</button>
                       <button onClick={() => onManageStash(stash)}>显示储藏差异／与本地比较…</button>
                       <hr />
-                      <button onClick={() => onManageStash(stash)}>删除／清空储藏…</button>
+                      <button class="menu-item-danger" onClick={() => onManageStash(stash)}>删除／清空储藏…</button>
                     </>
                   )}
                 </ActionMenu>

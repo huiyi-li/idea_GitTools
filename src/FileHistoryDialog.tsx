@@ -160,7 +160,7 @@ export function FileHistoryDialog({
       <h2>文件历史、选区演变与提交文件树</h2>
       {tab !== 'tree' ? (
         <form
-          class="modal-actions"
+          class="inline-actions"
           onSubmit={(event) => {
             event.preventDefault();
             setPath(input);
@@ -216,7 +216,7 @@ export function FileHistoryDialog({
           </button>
         </form>
       ) : (
-        <div class="modal-actions">
+        <div class="inline-actions">
           <label>
             提交 Revision
             <input
@@ -237,7 +237,7 @@ export function FileHistoryDialog({
           </label>
         </div>
       )}
-      <div class="modal-actions modal-tab-bar">
+      <div class="inline-actions modal-tab-bar">
         <div class="ui-segmented" role="tablist" aria-label="文件历史视图">
           <button
             type="button"
@@ -326,7 +326,7 @@ export function FileHistoryDialog({
                 {entry.commit.author}
               </div>
               <small>{entry.oldPath ? `${entry.oldPath} → ${entry.path}` : entry.path}</small>
-              <div class="modal-actions">
+              <div class="inline-actions">
                 <button onClick={() => show(entry)}>查看此次更改</button>
                 <button onClick={() => setBefore(entry)}>设为比较起点</button>
                 <button
@@ -394,7 +394,7 @@ export function FileHistoryDialog({
                   ({item.size} B · {item.objectHash.slice(0, 8)})
                 </small>
               </div>
-              <div class="modal-actions">
+              <div class="inline-actions">
                 <button
                   onClick={() =>
                     setTarget({

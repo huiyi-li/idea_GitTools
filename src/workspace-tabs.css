@@ -24,8 +24,6 @@
   min-width: 0;
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-control) transparent;
 }
 .repository-tab-item {
   position: relative;

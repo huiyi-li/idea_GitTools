@@ -100,7 +100,7 @@ body.ij-vscode .mg-balloon {
   background: var(--bg);
 }
 .mg-toolbar {
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
 }
 .mg-toolbar-label {
   color: var(--fg-secondary);
@@ -147,7 +147,7 @@ body.ij-vscode .mg-balloon {
   flex: none;
   height: 30px;
   align-items: center;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
 }
 .mg-title {
   flex: 1;
@@ -371,7 +371,7 @@ body.ij-vscode .mg-balloon {
       0 0 / 8px 6px repeat-x;
 }
 .mg-fold:hover {
-  filter: brightness(1.2);
+  background: var(--bg-hover);
 }
 
 /* Divider connectors (DiffDividerDrawUtil). */
@@ -433,7 +433,7 @@ body.ij-vscode .mg-balloon {
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border-subtle);
   flex: none;
 }
 .mg-south .spacer {

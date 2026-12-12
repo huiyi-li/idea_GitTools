@@ -69,7 +69,7 @@ export function ReviewList({
           disabled={reviews.loading}
           onClick={reviews.reload}
         />
-        <button onClick={() => setCreating(true)}>创建 {reviewName(account.provider)}</button>
+        <button class="primary" onClick={() => setCreating(true)}>创建 {reviewName(account.provider)}</button>
       </header>
       <Split storageKey="hosting-reviews" initial={280} min={190} label="调整请求列表宽度">
         <section class="hosting-review-list">

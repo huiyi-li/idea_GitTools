@@ -38,6 +38,13 @@ body.ij-vscode {
   --fg-link: var(--vscode-textLink-foreground);
   --fg-error: var(--vscode-errorForeground);
   --fg-warning: var(--vscode-editorWarning-foreground);
+  --diff-insert-bg: rgba(79, 156, 73, 0.2);
+  --diff-delete-bg: rgba(222, 106, 102, 0.2);
+  --diff-modify-bg: rgba(86, 168, 245, 0.16);
+  --diff-insert-word: rgba(87, 179, 82, 0.36);
+  --diff-delete-word: rgba(222, 106, 102, 0.36);
+  --diff-active-bg: rgba(86, 168, 245, 0.14);
+  --diff-cursor: var(--vscode-editorCursor-foreground, #56a8f5);
   --fg-success: var(--vscode-testing-iconPassed);
   --accent: var(--vscode-button-background);
   --accent-fg: var(--vscode-button-foreground);

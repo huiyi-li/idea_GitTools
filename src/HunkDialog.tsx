@@ -108,9 +108,9 @@ export function HunkDialog({
                 return { ...previous, [index]: lines.includes(line) ? lines.filter(value => value !== line) : [...lines, line] };
               }); }}
               onSelect={lines => { setDiscardLines(false); setSelected(previous => ({ ...previous, [index]: [...new Set([...(previous[index] ?? []), ...lines])] })); }} />
-            <div class="modal-actions">
+            <div class="inline-actions">
               <button disabled={busy} onClick={() => { setDiscardLines(false); setSelected(previous => ({ ...previous, [index]: preview.hunks[index].split('\n').flatMap((line, index) => changedLine(line) ? [index] : []) })); }}>选择此块全部变化行</button>
-              <button disabled={busy} onClick={() => void apply(index, false)}>
+              <button class="primary" disabled={busy} onClick={() => void apply(index, false)}>
                 {area === 'staged' ? '取消暂存此块' : '暂存此块'}
               </button>
               {area === 'unstaged' && (
@@ -121,7 +121,7 @@ export function HunkDialog({
               {discard === index && (
                 <>
                   <span>确认恢复此块到暂存区版本？</span>
-                  <button disabled={busy} onClick={() => void apply(index, true)}>
+                  <button class="navigation-danger" disabled={busy} onClick={() => void apply(index, true)}>
                     确认放弃此块
                   </button>
                   <button disabled={busy} onClick={() => setDiscard(null)}>
@@ -136,8 +136,8 @@ export function HunkDialog({
       </div>
       {!!preview?.hunks.length && <>
         <p>已选 {count} 个变化行。新增行与删除行可分别选择，替换一行时可同时勾选对应的 − 和 + 行。</p>
-        <div class="modal-actions">
-          <button disabled={busy || !count} onClick={() => void applyLines(false)}>{area === 'staged' ? '取消暂存选中行' : '暂存选中行'}</button>
+        <div class="inline-actions">
+          <button class="primary" disabled={busy || !count} onClick={() => void applyLines(false)}>{area === 'staged' ? '取消暂存选中行' : '暂存选中行'}</button>
           <button disabled={busy || !count} onClick={() => { setSelected({}); setDiscardLines(false); }}>清除行选择</button>
           {area === 'unstaged' && <button disabled={busy || !count} onClick={() => { setDiscard(null); setDiscardLines(true); }}>放弃选中行…</button>}
         </div>
@@ -264,7 +264,7 @@ export function AmendDialog({
           <button type="button" disabled={busy} onClick={onClose}>
             取消
           </button>
-          <button disabled={busy || !preview || !confirm || !message.trim()}>执行 Amend</button>
+          <button class="primary" disabled={busy || !preview || !confirm || !message.trim()}>执行 Amend</button>
         </div>
       </form>
     </Modal>

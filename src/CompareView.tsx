@@ -85,7 +85,7 @@ export function CompareView({
                   title={change.oldPath ? change.oldPath + ' → ' + change.path : change.path}
                   onClick={() => setPath(change.path)}
                 >
-                  <span class="file-status">{change.index}</span>
+                  <span class={`file-status status-${change.index === 'A' ? 'added' : change.index === 'D' ? 'deleted' : change.index === 'R' ? 'renamed' : 'modified'}`}>{change.index}</span>
                   <FileIcon path={change.path} />
                   <span class="ellipsis">{change.path}</span>
                 </button>

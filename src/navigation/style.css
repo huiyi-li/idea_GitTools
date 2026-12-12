@@ -5,8 +5,19 @@
 .navigation-target, .recovery-record p { overflow-wrap: anywhere; }
 .navigation-check { display: flex !important; flex-direction: row !important; align-items: center; gap: 8px; margin: 12px 0; }
 .navigation-check input { width: auto; }
-.navigation-warning { border: 1px solid #c88a35; border-radius: 4px; padding: 12px; margin: 12px 0; }
-.navigation-danger { background: #933c39; color: #fff; border-color: #bd5652; }
+.navigation-warning { border: 1px solid var(--fg-warning); background: var(--bg-banner-warning); border-radius: 6px; padding: 10px 12px; margin: 12px 0; }
+button.navigation-danger {
+  min-height: 28px;
+  padding: 4px 14px;
+  border-radius: 5px;
+  background: var(--fg-error);
+  color: #ffffff;
+  border: 1px solid color-mix(in srgb, var(--fg-error) 85%, #000000);
+}
+button.navigation-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fg-error) 88%, #ffffff);
+  color: #ffffff;
+}
 .navigation-error { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }
 .recovery-dialog { width: 760px; max-width: 90vw; max-height: 90vh; display: flex; flex-direction: column; }
 .recovery-scroll { overflow: auto; min-height: 80px; }

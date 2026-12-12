@@ -1546,12 +1546,14 @@ export function App() {
             <h1>IdeaGitTool</h1>
           </div>
           <p>Git 工作区</p>
-          <button disabled={!!busy} onClick={() => void openFolder()}>打开包含多个仓库的文件夹</button>
-          <button disabled={!!busy} onClick={() => setShowClone(true)}>克隆远程仓库</button>
-          <button class="primary" disabled={!!busy} onClick={() => void chooseRepository()}>
-            <Icon name="general/open" />
-            打开 Git 仓库
-          </button>
+          <div class="welcome-actions">
+            <button class="primary" disabled={!!busy} onClick={() => void chooseRepository()}>
+              <Icon name="general/open" />
+              打开 Git 仓库
+            </button>
+            <button disabled={!!busy} onClick={() => void openFolder()}>打开包含多个仓库的文件夹</button>
+            <button disabled={!!busy} onClick={() => setShowClone(true)}>克隆远程仓库</button>
+          </div>
           {!!recent.length && (
             <section class="recent">
               <h2>最近项目</h2>

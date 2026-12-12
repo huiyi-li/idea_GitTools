@@ -27,7 +27,7 @@
 .hosting-browser-login summary { cursor: pointer; margin-top: 8px; }
 .hosting-oauth-redirect { display: block; overflow-wrap: anywhere; margin: 8px 0; user-select: text; }
 .hosting-oauth-pending { margin-top: 12px; }
-.hosting-oauth-pending input { font-family: Consolas, monospace; font-size: 18px; letter-spacing: 2px; }
+.hosting-oauth-pending input { font-family: var(--font-mono); font-size: 18px; letter-spacing: 2px; }
 .hosting-oauth-pending button + button { margin-left: 8px; }
 .hosting-toolbar {
   display: flex;
@@ -36,7 +36,7 @@
   padding: 7px 10px;
   flex-shrink: 0;
   min-width: 0;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
   flex-wrap: wrap;
 }
 .hosting-toolbar h2,
@@ -152,14 +152,24 @@
 }
 .hosting-state {
   padding: 2px 8px;
-  border: 1px solid var(--border-control);
-  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
 }
 .hosting-state.open {
-  color: #57a66c;
+  color: var(--fg-success);
+  background: color-mix(in srgb, var(--fg-success) 14%, transparent);
+  border-color: color-mix(in srgb, var(--fg-success) 32%, transparent);
 }
 .hosting-state.merged {
-  color: #ac8fe5;
+  color: var(--status-merged);
+  background: color-mix(in srgb, var(--status-merged) 14%, transparent);
+  border-color: color-mix(in srgb, var(--status-merged) 32%, transparent);
+}
+.hosting-state.closed {
+  color: var(--fg-secondary);
+  background: var(--bg-tag);
 }
 .hosting-scroll {
   overflow: auto;
@@ -229,6 +239,7 @@
 }
 .hosting-form .hosting-toolbar {
   padding: 0;
+  border-bottom: 0;
 }
 .hosting-form .hosting-toolbar input {
   flex: 1;
@@ -257,6 +268,11 @@
   flex: 1;
   overflow-wrap: anywhere;
 }
+.empty.hosting-onboarding,
 .hosting-onboarding {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   gap: 10px;
 }

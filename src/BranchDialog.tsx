@@ -82,7 +82,7 @@ export function BranchDialog({ root, initialBranch, action, onClose, onChanged, 
       <div class="modal-actions">
         <button type="button" disabled={busy || loading} onClick={() => { setError(''); void load().catch(error => setError(String(error))); }}>刷新分支状态</button>
         <button type="button" disabled={busy} onClick={onClose}>取消</button>
-        <button disabled={busy || loading || !branch || (action === 'delete' ? !!worktree || branch.current || branch.remote && !remote : !name.trim() || name.trim() === branch.name)}>{action === 'rename' ? '保存分支名称' : '确认删除分支'}</button>
+        <button class={action === 'delete' ? 'navigation-danger' : 'primary'} disabled={busy || loading || !branch || (action === 'delete' ? !!worktree || branch.current || branch.remote && !remote : !name.trim() || name.trim() === branch.name)}>{action === 'rename' ? '保存分支名称' : '确认删除分支'}</button>
       </div>
     </form>
   </Modal>;

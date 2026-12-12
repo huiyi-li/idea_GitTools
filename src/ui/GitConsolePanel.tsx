@@ -69,7 +69,11 @@ export function GitConsolePanel({
         </button>
         <ToolButton icon="general/close" label="关闭 Console" onClick={onClose} />
       </div>
-      <pre class="selectable">{lines.join('\n')}</pre>
+      {lines.length ? (
+        <pre class="selectable">{lines.join('\n')}</pre>
+      ) : (
+        <div class="empty small">暂无 Git 命令输出</div>
+      )}
     </section>
   );
 }

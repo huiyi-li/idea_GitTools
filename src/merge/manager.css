@@ -1,7 +1,7 @@
 .merge-manager {
   position: fixed;
   inset: 0;
-  z-index: 20;
+  z-index: 80;
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -11,7 +11,7 @@
   align-items: center;
   gap: 10px;
   padding: 0 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
   height: 42px;
   flex: none;
   font-size: 12px;
@@ -140,18 +140,21 @@
 .merge-footer {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 9px 12px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border-subtle);
   min-height: 48px;
 }
 .merge-footer button {
   font-size: 12px;
   border-color: var(--border-control);
+  background: var(--bg-input);
   min-height: 28px;
 }
 .merge-footer button.primary {
   border-color: var(--accent);
+  background: var(--accent);
   min-height: 28px;
 }
 .merge-footer .save-progress {
@@ -160,7 +163,7 @@
   gap: 7px;
 }
 .merge-manager .modal-backdrop {
-  z-index: 30;
+  z-index: 120;
 }
 .merge-manager .action-popup {
   font-size: 12px;

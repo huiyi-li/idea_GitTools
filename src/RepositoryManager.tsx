@@ -245,7 +245,7 @@ export function RepositoryManager({
       class="history-dialog workflow-dialog"
     >
       <h2>分支、标签与 Stash</h2>
-      <div class="modal-actions modal-tab-bar">
+      <div class="inline-actions modal-tab-bar">
         <div class="ui-segmented" role="tablist" aria-label="仓库管理分组">
           {(['branches', 'tags', 'stashes', 'shelves'] as const).map((item) => (
             <button
@@ -502,7 +502,7 @@ export function RepositoryManager({
       )}
       {tab === 'shelves' && (
         <div class="transport-form">
-          <div class="modal-actions">
+          <div class="inline-actions">
             <label>
               <input
                 type="checkbox"
@@ -607,7 +607,7 @@ export function RepositoryManager({
             <>
               <div class="navigation-files" aria-label="Shelf 文件列表">
                 {selectedShelf.files.map((item) => (
-                  <div class="modal-actions" key={item.path}>
+                  <div class="inline-actions" key={item.path}>
                     <label>
                       <input
                         type="checkbox"
@@ -660,7 +660,7 @@ export function RepositoryManager({
                 />
                 恢复后将已应用文件移入回收站（Uncheck 则保留在活动列表）
               </label>
-              <div class="modal-actions">
+              <div class="inline-actions">
                 <button
                   type="button"
                   disabled={busy}
@@ -769,7 +769,7 @@ export function RepositoryManager({
                   {selectedShelf.deleted ? '彻底删除' : '移入回收站'}
                 </button>
               </div>
-              <div class="modal-actions">
+              <div class="inline-actions">
                 <input
                   aria-label="重命名 Shelf"
                   value={shelfRenameText}

@@ -176,7 +176,7 @@ export function InteractiveRebase({
           <div class="hunk-list">
             {entries.map((entry, index) => (
               <section class="hunk-item" key={entry.hash}>
-                <div class="modal-actions">
+                <div class="inline-actions">
                   <button
                     aria-label={`上移 ${entry.hash}`}
                     disabled={busy || index === 0}
@@ -232,7 +232,7 @@ export function InteractiveRebase({
             />
             确认按以上计划重写提交历史，原 HEAD 会保留恢复引用
           </label>
-          <button disabled={busy || !confirm || !entries.length} onClick={() => void start()}>
+          <button class="primary" disabled={busy || !confirm || !entries.length} onClick={() => void start()}>
             执行交互式 Rebase
           </button>
         </>
