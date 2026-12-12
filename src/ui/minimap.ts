@@ -41,6 +41,12 @@ class CodeMinimap {
   private disposed = false;
   private height = 0;
   private pointer: number | undefined;
+  private dragRect: DOMRect | undefined;
+  private lastSeekLine = -1;
+  private sampleTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastLines = -1;
+  private lastFrom = -1;
+  private lastBoxHeight = -1;
   private readonly observer: ResizeObserver;
   private readonly themeObserver: MutationObserver;
 
@@ -58,7 +64,7 @@ class CodeMinimap {
     this.dom.append(this.canvas, this.viewport);
     view.dom.classList.add('has-code-minimap');
     view.dom.append(this.dom);
-    view.scrollDOM.addEventListener('scroll', this.schedule);
+    view.scrollDOM.addEventListener('scroll', this.schedule, { passive: true });
     this.dom.addEventListener('pointerdown', this.onPointerDown);
     this.dom.addEventListener('pointermove', this.onPointerMove);
     this.dom.addEventListener('pointerup', this.endDrag);
@@ -79,9 +85,17 @@ class CodeMinimap {
   }
 
   update(update: ViewUpdate) {
-    if (update.docChanged) this.samples = sampleMinimap(update.state.doc);
+    if (update.docChanged) {
+      if (this.sampleTimer) clearTimeout(this.sampleTimer);
+      this.sampleTimer = setTimeout(() => {
+        this.sampleTimer = undefined;
+        if (this.disposed) return;
+        this.samples = sampleMinimap(this.view.state.doc);
+        this.dirty = true;
+        this.schedule();
+      }, 120);
+    }
     if (
-      update.docChanged ||
       update.geometryChanged ||
       update.transactions.some(
         (transaction) =>
@@ -118,9 +132,15 @@ class CodeMinimap {
         if (this.disposed || !measurement) return;
         this.height = measurement.height;
         const lines = this.view.state.doc.lines;
-        this.dom.setAttribute('aria-valuemax', String(lines));
-        this.dom.setAttribute('aria-valuenow', String(measurement.from));
-        this.dom.setAttribute('aria-valuetext', '第 ' + measurement.from + ' 行，共 ' + lines + ' 行');
+        if (lines !== this.lastLines) {
+          this.lastLines = lines;
+          this.dom.setAttribute('aria-valuemax', String(lines));
+        }
+        if (measurement.from !== this.lastFrom || lines !== this.lastLines) {
+          this.lastFrom = measurement.from;
+          this.dom.setAttribute('aria-valuenow', String(measurement.from));
+          this.dom.setAttribute('aria-valuetext', '第 ' + measurement.from + ' 行，共 ' + lines + ' 行');
+        }
         const boxHeight = Math.min(
           this.height,
           Math.max(12, ((measurement.to - measurement.from + 1) / lines) * this.height),
@@ -129,7 +149,10 @@ class CodeMinimap {
           Math.max(0, this.height - boxHeight),
           ((measurement.from - 1) / lines) * this.height,
         );
-        this.viewport.style.height = boxHeight + 'px';
+        if (boxHeight !== this.lastBoxHeight) {
+          this.lastBoxHeight = boxHeight;
+          this.viewport.style.height = boxHeight + 'px';
+        }
         this.viewport.style.transform = 'translateY(' + top + 'px)';
         if (this.dirty && measurement.colors && this.height > 0) {
           this.draw(measurement.colors, measurement.ratio);
@@ -141,11 +164,24 @@ class CodeMinimap {
 
   private draw(colors: string[], ratio: number) {
     const width = 64;
-    this.canvas.width = width * ratio;
-    this.canvas.height = this.height * ratio;
+    const pixelWidth = Math.round(width * ratio);
+    const pixelHeight = Math.round(this.height * ratio);
     const context = this.canvas.getContext('2d');
     if (!context) return;
-    context.scale(ratio, ratio);
+    if (
+      this.canvas.width === pixelWidth &&
+      this.canvas.height === pixelHeight &&
+      typeof context.setTransform === 'function' &&
+      typeof context.clearRect === 'function'
+    ) {
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.clearRect(0, 0, pixelWidth, pixelHeight);
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    } else {
+      this.canvas.width = pixelWidth;
+      this.canvas.height = pixelHeight;
+      context.scale(ratio, ratio);
+    }
     const lines = this.view.state.doc.lines;
     const palette = { inserted: colors[1], deleted: colors[2], modified: colors[3], conflict: colors[4] };
     for (const range of this.view.state.field(minimapRanges)) {
@@ -183,10 +219,14 @@ class CodeMinimap {
     this.dom.setAttribute('aria-valuenow', String(number));
   }
 
-  private seekPointer(event: PointerEvent) {
-    const rect = this.dom.getBoundingClientRect();
-    if (rect.height > 0)
-      this.seek(((event.clientY - rect.top) / rect.height) * this.view.state.doc.lines + 1);
+  private seekPointerY(clientY: number, rect?: DOMRect) {
+    const bounds = rect ?? this.dom.getBoundingClientRect();
+    if (bounds.height <= 0) return;
+    const lines = this.view.state.doc.lines;
+    const number = Math.max(1, Math.min(lines, Math.round(((clientY - bounds.top) / bounds.height) * lines + 1)));
+    if (number === this.lastSeekLine) return;
+    this.lastSeekLine = number;
+    this.seek(number);
   }
 
   private onPointerDown = (event: PointerEvent) => {
@@ -194,17 +234,22 @@ class CodeMinimap {
     event.preventDefault();
     this.dom.focus();
     this.pointer = event.pointerId;
+    this.dragRect = this.dom.getBoundingClientRect();
+    this.lastSeekLine = -1;
     this.dom.setPointerCapture(event.pointerId);
-    this.seekPointer(event);
+    this.seekPointerY(event.clientY, this.dragRect);
   };
 
   private onPointerMove = (event: PointerEvent) => {
-    if (this.pointer === event.pointerId) this.seekPointer(event);
+    if (this.pointer !== event.pointerId) return;
+    this.seekPointerY(event.clientY, this.dragRect);
   };
 
   private endDrag = (event: PointerEvent) => {
     if (this.pointer !== event.pointerId) return;
     this.pointer = undefined;
+    this.dragRect = undefined;
+    this.lastSeekLine = -1;
     if (this.dom.hasPointerCapture(event.pointerId)) this.dom.releasePointerCapture(event.pointerId);
   };
 
@@ -227,6 +272,7 @@ class CodeMinimap {
 
   destroy() {
     this.disposed = true;
+    if (this.sampleTimer) clearTimeout(this.sampleTimer);
     this.observer.disconnect();
     this.themeObserver.disconnect();
     this.view.scrollDOM.removeEventListener('scroll', this.schedule);

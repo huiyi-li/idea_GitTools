@@ -196,76 +196,87 @@ pub async fn discover(path: &str, max_depth: usize) -> Result<WorkspaceRepositor
     let root = tokio::task::spawn_blocking(move || directory(&requested))
         .await
         .map_err(|error| format!("Cannot inspect workspace: {error}"))??;
-    let mut result = WorkspaceRepositories {
-        root: git_path(&root),
-        repositories: Vec::new(),
-        truncated: false,
-        warnings: Vec::new(),
-    };
-    let mut queue = VecDeque::from([(root.clone(), 0)]);
-    let mut admitted_directories = 1;
-    let mut depth_warned = false;
-    let mut directory_warned = false;
-    while let Some((path, depth)) = queue.pop_front() {
-        let scan_path = path.clone();
-        let scan_root = root.clone();
-        let remaining = MAX_DIRECTORIES - admitted_directories;
-        let scan = tokio::task::spawn_blocking(move || {
-            inspect_directory(&scan_path, &scan_root, depth == max_depth, remaining)
-        })
-        .await
-        .map_err(|error| format!("Workspace discovery task failed: {error}"))?;
-        let scan = match scan {
-            Ok(scan) => scan,
-            Err(error) => {
-                result.warn(format!("Skipped {}: {error}", git_path(&path)));
+    let scan_root = root.clone();
+    let (mut result, candidates) = tokio::task::spawn_blocking(move || {
+        let mut result = WorkspaceRepositories {
+            root: git_path(&scan_root),
+            repositories: Vec::new(),
+            truncated: false,
+            warnings: Vec::new(),
+        };
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        let mut queue = VecDeque::from([(scan_root.clone(), 0usize)]);
+        let mut admitted_directories = 1usize;
+        let mut depth_warned = false;
+        let mut directory_warned = false;
+        while let Some((path, depth)) = queue.pop_front() {
+            let remaining = MAX_DIRECTORIES - admitted_directories;
+            let scan = match inspect_directory(&path, &scan_root, depth == max_depth, remaining) {
+                Ok(scan) => scan,
+                Err(error) => {
+                    result.warn(format!("Skipped {}: {error}", git_path(&path)));
+                    continue;
+                }
+            };
+            let DirectoryScan {
+                candidate,
+                children,
+                warnings,
+                warnings_limited,
+                depth_limited,
+                directory_limited,
+            } = scan;
+            for warning in warnings {
+                result.warn(format!("{}: {warning}", git_path(&path)));
+            }
+            if warnings_limited {
+                result.truncate(format!(
+                    "Workspace warning limit ({MAX_WARNINGS}) reached; additional warnings omitted."
+                ));
+            }
+            if depth_limited && !depth_warned {
+                result.truncate(format!(
+                    "Workspace depth limit ({max_depth}) reached; deeper directories omitted."
+                ));
+                depth_warned = true;
+            }
+            if directory_limited && !directory_warned {
+                result.truncate(format!(
+                    "Workspace directory limit ({MAX_DIRECTORIES}) reached."
+                ));
+                directory_warned = true;
+            }
+            admitted_directories += children.len();
+            queue.extend(children.into_iter().map(|child| (child, depth + 1)));
+            if !candidate {
                 continue;
             }
-        };
-        let DirectoryScan {
-            candidate,
-            children,
-            warnings,
-            warnings_limited,
-            depth_limited,
-            directory_limited,
-        } = scan;
-        for warning in warnings {
-            result.warn(format!("{}: {warning}", git_path(&path)));
+            let marker = path.join(".git");
+            if marker.is_dir() && !marker.join("HEAD").is_file() {
+                result.truncate(format!(
+                    "未列出 {}：.git 元数据不完整（缺少 HEAD）。Git 可能把此目录归到父仓库。请恢复原有 Git 元数据后再单独管理；不要把它误当成第二个仓库提交。",
+                    git_path(&path)
+                ));
+                continue;
+            }
+            candidates.push(path);
         }
-        if warnings_limited {
-            result.truncate(format!(
-                "Workspace warning limit ({MAX_WARNINGS}) reached; additional warnings omitted."
-            ));
-        }
-        if depth_limited && !depth_warned {
-            result.truncate(format!(
-                "Workspace depth limit ({max_depth}) reached; deeper directories omitted."
-            ));
-            depth_warned = true;
-        }
-        if directory_limited && !directory_warned {
-            result.truncate(format!(
-                "Workspace directory limit ({MAX_DIRECTORIES}) reached."
-            ));
-            directory_warned = true;
-        }
-        admitted_directories += children.len();
-        queue.extend(children.into_iter().map(|child| (child, depth + 1)));
-        if !candidate {
-            continue;
-        }
-        let marker = path.join(".git");
-        if marker.is_dir() && !marker.join("HEAD").is_file() {
-            result.truncate(format!(
-                "未列出 {}：.git 元数据不完整（缺少 HEAD）。Git 可能把此目录归到父仓库。请恢复原有 Git 元数据后再单独管理；不要把它误当成第二个仓库提交。",
-                git_path(&path)
-            ));
-            continue;
-        }
-        // Git::open alone searches ancestors: only call it for an explicit .git
-        // marker, and still reject a root different from the directory scanned.
-        match Git::open(&git_path(&path), None).await {
+        (result, candidates)
+    })
+    .await
+    .map_err(|error| format!("Workspace discovery task failed: {error}"))?;
+
+    // Git::open alone searches ancestors: only call it for an explicit .git
+    // marker, and still reject a root different from the directory scanned.
+    let opened = crate::git::run_bounded(candidates, 6, |path| async move {
+        let open_result = Git::open(&git_path(&path), None).await;
+        Ok::<_, String>((path, open_result))
+    })
+    .await?;
+
+    let total_candidates = opened.len();
+    for (index, (path, open_result)) in opened.into_iter().enumerate() {
+        match open_result {
             Ok(git) if git.root == path && git.root.starts_with(&root) => {
                 let relative = path.strip_prefix(&root).map_err(|e| e.to_string())?;
                 result.repositories.push(WorkspaceRepository {
@@ -280,7 +291,7 @@ pub async fn discover(path: &str, max_depth: usize) -> Result<WorkspaceRepositor
                         git_path(relative)
                     },
                 });
-                if result.repositories.len() == MAX_REPOSITORIES && !queue.is_empty() {
+                if result.repositories.len() == MAX_REPOSITORIES && index + 1 < total_candidates {
                     result.truncate(format!(
                         "Workspace repository limit ({MAX_REPOSITORIES}) reached."
                     ));

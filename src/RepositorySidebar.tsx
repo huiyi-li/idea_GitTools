@@ -1,11 +1,12 @@
-import { useState, useEffect } from 'preact/hooks';
+import { memo } from 'preact/compat';
+import { useState, useEffect, useMemo } from 'preact/hooks';
 import { readSaved, save, type Branch, type Status } from './api';
 import { useSetting } from './state/settings';
 import { ActionMenu, Icon, ToolButton } from './ui/controls';
 
 export type BranchAction = 'compare' | 'merge' | 'merge-ff-only' | 'merge-no-ff' | 'merge-squash' | 'rebase';
 
-export function RepositorySidebar({
+export const RepositorySidebar = memo(function RepositorySidebar({
   status,
   branch,
   busy,
@@ -54,13 +55,37 @@ export function RepositorySidebar({
     setFavorites(next);
     save(`branch.favorites.${status.repository.root}`, next);
   }
-  const branches = status.branches.filter((item) => item.name.toLowerCase().includes(search.toLowerCase()));
+  const favoriteSet = useMemo(() => new Set(favorites), [favorites]);
+  const { branches, localBranches, remoteBranches, favoriteBranches } = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    const filtered = query
+      ? status.branches.filter((item) => item.name.toLowerCase().includes(query))
+      : status.branches;
+    const local: Branch[] = [];
+    const remote: Branch[] = [];
+    const fav: Branch[] = [];
+    for (const item of filtered) {
+      if (item.remote) remote.push(item);
+      else local.push(item);
+      if (favoriteSet.has(item.full)) fav.push(item);
+    }
+    return {
+      branches: filtered,
+      localBranches: local,
+      remoteBranches: remote,
+      favoriteBranches: fav,
+    };
+  }, [status.branches, search, favoriteSet]);
+  const hasConflict = useMemo(
+    () => status.changes.some((change) => change.conflict),
+    [status.changes],
+  );
   const historyDisabled =
     !status.repository.head ||
     !status.repository.branch ||
     status.repository.operation !== 'none' ||
     !!status.changes.length;
-  const mergeDisabled = !status.repository.head || !status.repository.branch || status.repository.operation !== 'none' || status.changes.some(change => change.conflict);
+  const mergeDisabled = !status.repository.head || !status.repository.branch || status.repository.operation !== 'none' || hasConflict;
 
   function renderBranchRow(item: Branch, displayLabel = item.name) {
     return (
@@ -91,41 +116,45 @@ export function RepositorySidebar({
           )}
         </button>
         <div class="branch-actions">
-          <ToolButton icon="general/save" label={favorites.includes(item.full) ? `取消收藏 ${item.name}` : `收藏 ${item.name}`} active={favorites.includes(item.full)} disabled={busy} onClick={() => toggleFavorite(item.full)} />
+          <ToolButton icon="general/save" label={favoriteSet.has(item.full) ? `取消收藏 ${item.name}` : `收藏 ${item.name}`} active={favoriteSet.has(item.full)} disabled={busy} onClick={() => toggleFavorite(item.full)} />
           <ActionMenu label={`分支操作 ${item.name}`} disabled={busy} contextPoint={context?.branch === item.full ? context.point : undefined}>
-            <div class="menu-caption">{item.name} · {item.hash.slice(0, 8)}</div>
-            <button disabled={item.current} onClick={() => onCheckout(item.full)}>
-              签出 {item.name}
-            </button>
-            {item.remote && <button onClick={() => onCheckout(item.full)}>签出并创建本地跟踪分支…</button>}
-            <button disabled={!status.repository.head || status.repository.operation !== 'none'} onClick={() => onCreate(item)}>从此分支新建并签出…</button>
-            <button
-              disabled={!status.repository.head}
-              onClick={() => onAction(item, 'compare')}
-            >
-              与当前分支比较
-            </button>
-            <hr />
-            <button
-              disabled={item.current || mergeDisabled}
-              title={status.changes.length ? 'Git 将检查是否会覆盖本地更改' : ''}
-              onClick={() => onAction(item, 'merge')}
-            >
-              Merge 到当前分支…
-            </button>
-            <button disabled={item.current || mergeDisabled} onClick={() => onAction(item, 'merge-ff-only')}>仅快进合并到 {status.repository.branch}…</button>
-            <button disabled={item.current || mergeDisabled} onClick={() => onAction(item, 'merge-no-ff')}>创建合并提交到 {status.repository.branch}…</button>
-            <button disabled={item.current || mergeDisabled} onClick={() => onAction(item, 'merge-squash')}>Squash 合并到 {status.repository.branch}…</button>
-            <button
-              disabled={item.current || historyDisabled}
-              title={status.changes.length ? '先提交或保存到 Stash' : ''}
-              onClick={() => onAction(item, 'rebase')}
-            >
-              Rebase 当前分支到此处…
-            </button>
-            <hr />
-            {!item.remote && <button disabled={status.repository.operation !== 'none'} onClick={() => onEdit(item, 'rename')}>重命名分支…</button>}
-            <button disabled={item.current || status.repository.operation !== 'none'} onClick={() => onEdit(item, 'delete')}>{item.remote ? '删除远程分支…' : '删除本地分支…'}</button>
+            {() => (
+              <>
+                <div class="menu-caption">{item.name} · {item.hash.slice(0, 8)}</div>
+                <button disabled={item.current} onClick={() => onCheckout(item.full)}>
+                  签出 {item.name}
+                </button>
+                {item.remote && <button onClick={() => onCheckout(item.full)}>签出并创建本地跟踪分支…</button>}
+                <button disabled={!status.repository.head || status.repository.operation !== 'none'} onClick={() => onCreate(item)}>从此分支新建并签出…</button>
+                <button
+                  disabled={!status.repository.head}
+                  onClick={() => onAction(item, 'compare')}
+                >
+                  与当前分支比较
+                </button>
+                <hr />
+                <button
+                  disabled={item.current || mergeDisabled}
+                  title={status.changes.length ? 'Git 将检查是否会覆盖本地更改' : ''}
+                  onClick={() => onAction(item, 'merge')}
+                >
+                  Merge 到当前分支…
+                </button>
+                <button disabled={item.current || mergeDisabled} onClick={() => onAction(item, 'merge-ff-only')}>仅快进合并到 {status.repository.branch}…</button>
+                <button disabled={item.current || mergeDisabled} onClick={() => onAction(item, 'merge-no-ff')}>创建合并提交到 {status.repository.branch}…</button>
+                <button disabled={item.current || mergeDisabled} onClick={() => onAction(item, 'merge-squash')}>Squash 合并到 {status.repository.branch}…</button>
+                <button
+                  disabled={item.current || historyDisabled}
+                  title={status.changes.length ? '先提交或保存到 Stash' : ''}
+                  onClick={() => onAction(item, 'rebase')}
+                >
+                  Rebase 当前分支到此处…
+                </button>
+                <hr />
+                {!item.remote && <button disabled={status.repository.operation !== 'none'} onClick={() => onEdit(item, 'rename')}>重命名分支…</button>}
+                <button disabled={item.current || status.repository.operation !== 'none'} onClick={() => onEdit(item, 'delete')}>{item.remote ? '删除远程分支…' : '删除本地分支…'}</button>
+              </>
+            )}
           </ActionMenu>
         </div>
       </div>
@@ -209,21 +238,24 @@ export function RepositorySidebar({
             </button>
             {!!favorites.length && <details class="tree-group" open>
               <summary><Icon name="general/chevronRight" class="tree-chevron" /><Icon name="general/save" />收藏分支<span class="tree-hint">{favorites.length}</span></summary>
-              {branches.filter((item) => favorites.includes(item.full)).map((item) => (
+              {favoriteBranches.map((item) => (
                 <button class={`branch-item ${branch === item.full ? 'active' : ''}`} key={`favorite-${item.full}`} onClick={() => onFilter(item.full)}>
                   <Icon name={item.current ? 'general/greenCheckmark' : 'dvcs/branchLabel'} /><span class="ellipsis">{item.name}</span>
                 </button>
               ))}
             </details>}
-            {[false, true].map((remote) => (
+            {([
+              [false, localBranches],
+              [true, remoteBranches],
+            ] as const).map(([remote, list]) => (
               <details class="tree-group" open key={String(remote)}>
                 <summary>
                   <Icon name="general/chevronRight" class="tree-chevron" />
                   <Icon name="nodes/folder" />
                   {remote ? '远程' : '本地'}
-                  <span class="tree-hint">{branches.filter((item) => item.remote === remote).length}</span>
+                  <span class="tree-hint">{list.length}</span>
                 </summary>
-                {renderBranchList(branches.filter((item) => item.remote === remote))}
+                {renderBranchList(list)}
               </details>
             ))}
             {!branches.length && search && <div class="sidebar-hint">没有匹配的分支</div>}
@@ -240,7 +272,7 @@ export function RepositorySidebar({
                   busy ||
                   !status.changes.length ||
                   !status.repository.head ||
-                  status.changes.some((change) => change.conflict)
+                  hasConflict
                 }
                 onClick={onStash}
               />
@@ -257,13 +289,17 @@ export function RepositorySidebar({
                   onClick={() => onApplyStash(stash)}
                 />
                 <ActionMenu label={`储藏操作 ${stash.reference}`} disabled={busy} contextPoint={stashContext?.reference === stash.reference ? stashContext.point : undefined}>
-                  <div class="menu-caption">{stash.reference} · {stash.message}</div>
-                  <button onClick={() => onApplyStash(stash, true)}>弹出储藏</button>
-                  <button onClick={() => onApplyStash(stash)}>应用并保留储藏</button>
-                  <button onClick={() => onManageStash(stash)}>取消储藏／恢复到新分支…</button>
-                  <button onClick={() => onManageStash(stash)}>显示储藏差异／与本地比较…</button>
-                  <hr />
-                  <button onClick={() => onManageStash(stash)}>删除／清空储藏…</button>
+                  {() => (
+                    <>
+                      <div class="menu-caption">{stash.reference} · {stash.message}</div>
+                      <button onClick={() => onApplyStash(stash, true)}>弹出储藏</button>
+                      <button onClick={() => onApplyStash(stash)}>应用并保留储藏</button>
+                      <button onClick={() => onManageStash(stash)}>取消储藏／恢复到新分支…</button>
+                      <button onClick={() => onManageStash(stash)}>显示储藏差异／与本地比较…</button>
+                      <hr />
+                      <button onClick={() => onManageStash(stash)}>删除／清空储藏…</button>
+                    </>
+                  )}
                 </ActionMenu>
               </div>
             ))}
@@ -293,4 +329,4 @@ export function RepositorySidebar({
       </div>
     </aside>
   );
-}
+});

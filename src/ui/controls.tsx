@@ -136,7 +136,7 @@ export function ActionMenu({
   text?: string;
   disabled?: boolean;
   contextPoint?: { x: number; y: number };
-  children: ComponentChildren;
+  children: ComponentChildren | (() => ComponentChildren);
 }) {
   const [opened, setOpened] = useState(false);
   const [anchorPoint, setAnchorPoint] = useState<{ x: number; y: number }>();
@@ -244,7 +244,7 @@ export function ActionMenu({
               }
             }}
           >
-            {children}
+            {typeof children === 'function' ? children() : children}
           </div>,
           document.body,
         )}

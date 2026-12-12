@@ -54,23 +54,20 @@ impl Git {
             .iter()
             .find(|item| item.full == branch)
             .ok_or("分支已不存在，请刷新后重试")?;
-        let changes = self
-            .bytes(&[
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--name-status",
-                "-z",
-                "-M",
-                &base,
-                &target.hash,
-                "--",
-            ])
-            .await?;
         let range = format!("{base}...{}", target.hash);
-        let counts = self
-            .text(&["rev-list", "--left-right", "--count", &range, "--"])
-            .await?;
+        let diff_args = [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-status",
+            "-z",
+            "-M",
+            &base,
+            &target.hash,
+            "--",
+        ];
+        let count_args = ["rev-list", "--left-right", "--count", &range, "--"];
+        let (changes, counts) = tokio::try_join!(self.bytes(&diff_args), self.text(&count_args))?;
         let counts = counts
             .split_whitespace()
             .map(str::parse::<usize>)

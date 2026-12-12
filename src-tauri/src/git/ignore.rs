@@ -142,12 +142,15 @@ impl Git {
         }
         let bytes = self.bytes(&args).await?;
         let query = query.to_lowercase();
-        let paths: std::collections::BTreeSet<_> = std::str::from_utf8(&bytes)
-            .map_err(|_| "文件名不是 UTF-8")?
-            .split_terminator('\0')
-            .filter(|path| path.to_lowercase().contains(&query))
-            .map(String::from)
-            .collect();
+        let text = std::str::from_utf8(&bytes).map_err(|_| "文件名不是 UTF-8")?;
+        let paths: std::collections::BTreeSet<_> = if query.is_empty() {
+            text.split_terminator('\0').map(String::from).collect()
+        } else {
+            text.split_terminator('\0')
+                .filter(|path| path.to_lowercase().contains(&query))
+                .map(String::from)
+                .collect()
+        };
         let total = paths.len();
         Ok(IgnoreFiles {
             paths: paths.into_iter().skip(offset).take(PAGE_SIZE).collect(),

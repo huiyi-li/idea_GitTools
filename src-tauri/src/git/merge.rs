@@ -171,10 +171,13 @@ impl Git {
     }
 
     pub(crate) async fn merge_overview(&self) -> Result<MergeOverview, String> {
-        let operation = self.repository().await?.operation;
-        let files = self
-            .unmerged(None)
-            .await?
+        let (repo, unmerged, operation_id) = tokio::try_join!(
+            self.repository(),
+            self.unmerged(None),
+            self.operation_id(),
+        )?;
+        let operation = repo.operation;
+        let files = unmerged
             .into_iter()
             .map(|(path, entries)| {
                 let ours = entries.iter().any(|e| e.stage == 2);
@@ -195,7 +198,7 @@ impl Git {
             .collect();
         Ok(MergeOverview {
             operation,
-            operation_id: self.operation_id().await?,
+            operation_id,
             files,
         })
     }
@@ -255,18 +258,12 @@ impl Git {
             .iter()
             .all(|e| matches!(e.mode.as_str(), "100644" | "100755"));
         let binary = !modes_supported || self.binary_path(&path, None).await?;
-        let base = self
-            .merge_blob(base_entry, &path, binary, allow_large, preferred_encoding)
-            .await?;
-        let left = self
-            .merge_blob(left_entry, &path, binary, allow_large, preferred_encoding)
-            .await?;
-        let right = self
-            .merge_blob(right_entry, &path, binary, allow_large, preferred_encoding)
-            .await?;
-        let working_snapshot = self
-            .worktree_snapshot_with_encoding(&path, allow_large, preferred_encoding)
-            .await?;
+        let (base, left, right, working_snapshot) = tokio::try_join!(
+            self.merge_blob(base_entry, &path, binary, allow_large, preferred_encoding),
+            self.merge_blob(left_entry, &path, binary, allow_large, preferred_encoding),
+            self.merge_blob(right_entry, &path, binary, allow_large, preferred_encoding),
+            self.worktree_snapshot_with_encoding(&path, allow_large, preferred_encoding),
+        )?;
         let snapshots = [&base, &left, &right, &working_snapshot];
         let editable = modes_supported
             && snapshots

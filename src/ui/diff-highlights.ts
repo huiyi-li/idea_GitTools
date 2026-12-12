@@ -79,19 +79,36 @@ export function previewCursorSupport(
             view.dispatch({
               selection: EditorSelection.single(anchor, pos),
             });
+            let dragFrame: number | undefined;
+            let lastEvent: MouseEvent | undefined;
+            let lastPos = pos;
             const onMove = (moveEvent: MouseEvent) => {
               if ((moveEvent.buttons & 1) === 0) {
                 cleanup();
                 return;
               }
-              const nextPos = resolveClickPos(view, moveEvent);
-              if (nextPos !== null) {
-                view.dispatch({
-                  selection: EditorSelection.single(anchor, nextPos),
-                });
-              }
+              lastEvent = moveEvent;
+              if (dragFrame !== undefined) return;
+              dragFrame = requestAnimationFrame(() => {
+                dragFrame = undefined;
+                if (!lastEvent || !view.dom.isConnected) {
+                  cleanup();
+                  return;
+                }
+                const nextPos = resolveClickPos(view, lastEvent);
+                if (nextPos !== null && nextPos !== lastPos) {
+                  lastPos = nextPos;
+                  view.dispatch({
+                    selection: EditorSelection.single(anchor, nextPos),
+                  });
+                }
+              });
             };
             const cleanup = () => {
+              if (dragFrame !== undefined) {
+                cancelAnimationFrame(dragFrame);
+                dragFrame = undefined;
+              }
               window.removeEventListener('mousemove', onMove);
               window.removeEventListener('mouseup', cleanup);
             };

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Split, ToolButton } from '../ui/controls';
 import { type CursorPositionInfo } from '../ui/diff-highlights';
 import { useMinimapPreference } from '../ui/editor-preferences';
@@ -39,9 +39,13 @@ export function ReviewEditors({
     pos: 0,
   });
   const [jumpLineInput, setJumpLineInput] = useState('1');
-  const baseTextRef = useRef(document.current.file.text.replace(/\r\n/g, '\n'));
-  baseTextRef.current = document.current.file.text.replace(/\r\n/g, '\n');
-  const draftRef = useRef(baseTextRef.current);
+  const normalizedCurrentText = useMemo(
+    () => document.current.file.text.replace(/\r\n/g, '\n'),
+    [document.current.file.text],
+  );
+  const baseTextRef = useRef(normalizedCurrentText);
+  baseTextRef.current = normalizedCurrentText;
+  const draftRef = useRef(normalizedCurrentText);
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
   const savingRef = useRef(false);
@@ -104,14 +108,13 @@ export function ReviewEditors({
   }, [document.before, document.after]);
 
   useEffect(() => {
-    const normalized = document.current.file.text.replace(/\r\n/g, '\n');
-    draftRef.current = normalized;
+    draftRef.current = normalizedCurrentText;
     dirtyRef.current = false;
     setDirty(false);
     if (!canEditCurrent && editing) setEditing(false);
     controller.current?.updateCurrent(document.current.file, diffs);
     controller.current?.setCurrentEditable(editing && canEditCurrent);
-  }, [document.current.file, diffs, canEditCurrent]);
+  }, [document.current.file, normalizedCurrentText, diffs, canEditCurrent]);
 
   useEffect(() => {
     controller.current?.setCurrentEditable(editing && canEditCurrent);

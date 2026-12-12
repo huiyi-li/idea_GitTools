@@ -638,13 +638,14 @@ impl Api {
         if review.head_sha.is_empty() {
             return Err("请求源分支缺少提交 SHA".into());
         }
-        let value = self
-            .request(
-                Method::GET,
-                self.repo_url(path, &["commits", &review.head_sha, "status"])?,
-                None,
-            )
-            .await?;
+        let status_url = self.repo_url(path, &["commits", &review.head_sha, "status"])?;
+        let mut runs_url = self.repo_url(path, &["commits", &review.head_sha, "check-runs"])?;
+        runs_url.query_pairs_mut().append_pair("per_page", "100");
+        // Checks have separate permissions. Surface errors instead of showing a false green status.
+        let (value, response) = tokio::try_join!(
+            self.request(Method::GET, status_url, None),
+            self.request(Method::GET, runs_url, None),
+        )?;
         let mut checks = Vec::new();
         if let Some(statuses) = value["statuses"].as_array() {
             checks.extend(statuses.iter().map(|item| Check {
@@ -653,10 +654,6 @@ impl Api {
                 web_url: string(item, "target_url"),
             }));
         }
-        // Checks have separate permissions. Surface errors instead of showing a false green status.
-        let mut runs_url = self.repo_url(path, &["commits", &review.head_sha, "check-runs"])?;
-        runs_url.query_pairs_mut().append_pair("per_page", "100");
-        let response = self.request(Method::GET, runs_url, None).await?;
         if let Some(runs) = response["check_runs"].as_array() {
             checks.extend(runs.iter().map(|run| Check {
                 name: string(run, "name"),
@@ -708,22 +705,27 @@ impl Api {
         } else {
             &request.old_path
         };
-        let before = if request.status == "added" {
-            vec![]
+        let source = if current.source_repository.is_empty() {
+            repository
         } else {
-            self.file_content(repository, before_path, &before_sha)
-                .await?
+            &current.source_repository
         };
-        let after = if request.status == "removed" {
-            vec![]
-        } else {
-            let source = if current.source_repository.is_empty() {
-                repository
-            } else {
-                &current.source_repository
-            };
-            self.file_content(source, &request.path, &after_sha).await?
-        };
+        let (before, after) = tokio::try_join!(
+            async {
+                if request.status == "added" {
+                    Ok(vec![])
+                } else {
+                    self.file_content(repository, before_path, &before_sha).await
+                }
+            },
+            async {
+                if request.status == "removed" {
+                    Ok(vec![])
+                } else {
+                    self.file_content(source, &request.path, &after_sha).await
+                }
+            },
+        )?;
         let too_large = before.len() > 1024 * 1024
             || after.len() > 1024 * 1024
             || before.iter().filter(|b| **b == b'\n').count() > 20000

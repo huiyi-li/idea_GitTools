@@ -152,7 +152,9 @@ export function DiffEditors({
     savingRef.current = true;
     setSaving(true);
     try {
-      const ok = await onSaveRef.current(draftRef.current);
+      const latest = views.current?.[1]?.state.doc.toString() ?? draftRef.current;
+      draftRef.current = latest;
+      const ok = await onSaveRef.current(latest);
       if (ok) {
         dirtyRef.current = false;
         setDirty(false);
@@ -441,13 +443,20 @@ export function DiffEditors({
             selection.current?.(update.state.doc.lineAt(update.state.selection.main.head).number, 'RIGHT');
           }
           if (update.docChanged) {
-            const text = update.state.doc.toString();
-            draftRef.current = text;
-            const isDirty = text !== data.after;
-            dirtyRef.current = isDirty;
-            setDirty(isDirty);
-            onDirtyRef.current?.(isDirty);
-            if (!data.large) {
+            if (data.large) {
+              const isDirty =
+                update.state.doc.length !== data.after.length ||
+                update.state.doc.toString() !== data.after;
+              dirtyRef.current = isDirty;
+              setDirty(isDirty);
+              onDirtyRef.current?.(isDirty);
+            } else {
+              const text = update.state.doc.toString();
+              draftRef.current = text;
+              const isDirty = text !== data.after;
+              dirtyRef.current = isDirty;
+              setDirty(isDirty);
+              onDirtyRef.current?.(isDirty);
               scheduleEditDiff(text);
             }
           }
@@ -539,8 +548,8 @@ export function DiffEditors({
     };
     const scrollA = () => mirror(a);
     const scrollB = () => mirror(b);
-    a.scrollDOM.addEventListener('scroll', scrollA);
-    b.scrollDOM.addEventListener('scroll', scrollB);
+    a.scrollDOM.addEventListener('scroll', scrollA, { passive: true });
+    b.scrollDOM.addEventListener('scroll', scrollB, { passive: true });
     if (changes[0]) {
       a.dispatch({
         effects: EditorView.scrollIntoView(

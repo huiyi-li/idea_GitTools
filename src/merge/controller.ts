@@ -210,7 +210,7 @@ export class MergeController {
       }),
     };
     for (const p of ['left', 'result', 'right'] as Pane[]) {
-      this.views[p].scrollDOM.addEventListener('scroll', () => this.onScroll(p));
+      this.views[p].scrollDOM.addEventListener('scroll', () => this.onScroll(p), { passive: true });
     }
     this.removeInteractions?.();
     const elements = Object.values(hosts);

@@ -499,13 +499,15 @@ impl Git {
         Ok(format!("{:x}", hash.finalize()))
     }
     pub(crate) async fn management(&self) -> Result<Management, String> {
-        let tags = self
-            .text(&[
+        let (tags, status, remotes) = tokio::try_join!(
+            self.text(&[
                 "for-each-ref",
                 "--format=%(refname:strip=2)%00%(objectname)%00%(subject)",
                 "refs/tags",
-            ])
-            .await?;
+            ]),
+            self.status(),
+            self.remotes(),
+        )?;
         let tags = tags
             .lines()
             .filter_map(|line| {
@@ -518,9 +520,9 @@ impl Git {
             })
             .collect();
         Ok(Management {
-            status: self.status().await?,
+            status,
             tags,
-            remotes: self.remotes().await?,
+            remotes,
         })
     }
 

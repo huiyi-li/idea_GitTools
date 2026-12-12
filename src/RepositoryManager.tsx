@@ -106,15 +106,15 @@ export function RepositoryManager({
   }, [previewShelfFile]);
 
   async function load() {
-    const next = await call<Management>('repository_management', { root });
+    const [next, shelfEntries] = await Promise.all([
+      call<Management>('repository_management', { root }),
+      tab === 'shelves'
+        ? call<ShelfEntry[]>('shelf_list', { root }).catch(() => null)
+        : Promise.resolve(undefined),
+    ]);
     setData(next);
     if (tab === 'shelves') {
-      try {
-        const shelfEntries = await call<ShelfEntry[]>('shelf_list', { root });
-        if (Array.isArray(shelfEntries)) setShelves(shelfEntries);
-      } catch {
-        setShelves([]);
-      }
+      setShelves(Array.isArray(shelfEntries) ? shelfEntries : []);
     }
     setRevision(previous => previous || initialRevision || next.status.repository.head || '');
     setRemote((previous) => previous || next.remotes[0]?.name || '');

@@ -29,14 +29,14 @@ pub(crate) async fn review_fetch_source(
 ) -> Result<(String, String, String), String> {
     let _permit = state.permit().await?;
     let api = state.session(account_id).await?;
-    let review = api.review(&repository, number).await?;
+    let (review, repository) =
+        tokio::try_join!(api.review(&repository, number), api.repository(&repository))?;
     if review.head_sha != head_sha
         || head_sha.is_empty()
         || !head_sha.chars().all(|c| c.is_ascii_hexdigit())
     {
         return Err("请求 HEAD 已改变，请刷新后签出".into());
     }
-    let repository = api.repository(&repository).await?;
     let url = super::clone::clone_url(&repository, &protocol, &ssh_alias)?;
     let (source, provider) = if api.provider == Provider::Github {
         (format!("refs/pull/{number}/head"), "github")

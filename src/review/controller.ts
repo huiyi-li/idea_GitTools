@@ -198,7 +198,7 @@ export class ReviewController {
     this.views[pane] = view;
     const listener = () => this.scroll(pane);
     this.listeners.set(pane, listener);
-    view.scrollDOM.addEventListener('scroll', listener);
+    view.scrollDOM.addEventListener('scroll', listener, { passive: true });
   }
 
   setCurrentEditable(editable: boolean) {
@@ -261,13 +261,16 @@ export class ReviewController {
   updateCurrent(snapshot: FileSnapshot, diffs: ReviewDiffs) {
     if (snapshot === this.current && diffs === this.diffs) return;
     const previous = this.current;
+    const wasLarge = this.large;
     this.current = snapshot;
-    for (const existing of Object.values(this.views)) {
-      existing.dispatch({
-        effects: this.language.reconfigure(this.large ? [] : this.languageSupport),
-      });
+    if (this.large !== wasLarge) {
+      for (const existing of Object.values(this.views)) {
+        existing.dispatch({
+          effects: this.language.reconfigure(this.large ? [] : this.languageSupport),
+        });
+      }
+      this.setMinimap(this.minimapEnabled);
     }
-    this.setMinimap(this.minimapEnabled);
     const view = this.views.current;
     if (!readable(snapshot)) this.remove('current');
     else if (!view) this.create('current', snapshot);
