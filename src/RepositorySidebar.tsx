@@ -53,7 +53,11 @@ export const RepositorySidebar = memo(function RepositorySidebar({
   function toggleFavorite(full: string) {
     const next = favorites.includes(full) ? favorites.filter((item) => item !== full) : [...favorites, full];
     setFavorites(next);
-    save(`branch.favorites.${status.repository.root}`, next);
+    try {
+      save(`branch.favorites.${status.repository.root}`, next);
+    } catch {
+      // ignore storage errors
+    }
   }
   const favoriteSet = useMemo(() => new Set(favorites), [favorites]);
   const { branches, localBranches, remoteBranches, favoriteBranches } = useMemo(() => {
@@ -236,8 +240,8 @@ export const RepositorySidebar = memo(function RepositorySidebar({
               <span>HEAD</span>
               <span class="tree-hint">当前分支</span>
             </button>
-            {!!favorites.length && <details class="tree-group" open>
-              <summary><Icon name="general/chevronRight" class="tree-chevron" /><Icon name="general/star" />收藏分支<span class="tree-hint">{favorites.length}</span></summary>
+            {!!favoriteBranches.length && <details class="tree-group" open>
+              <summary><Icon name="general/chevronRight" class="tree-chevron" /><Icon name="general/star" />收藏分支<span class="tree-hint">{favoriteBranches.length}</span></summary>
               {favoriteBranches.map((item) => (
                 <button class={`branch-item ${branch === item.full ? 'active' : ''}`} key={`favorite-${item.full}`} onClick={() => onFilter(item.full)}>
                   <Icon name={item.current ? 'general/greenCheckmark' : 'dvcs/branchLabel'} /><span class="ellipsis">{item.name}</span>

@@ -84,12 +84,19 @@ export function FileHistoryDialog({
   }, [treeRevisionInput]);
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedRange({ startLine, endLine }), 250);
+    const timer = setTimeout(() => {
+      const s = Math.max(1, Math.floor(Number(startLine) || 1));
+      const e = Math.max(s, Math.floor(Number(endLine) || s));
+      setDebouncedRange({ startLine: s, endLine: e });
+    }, 250);
     return () => clearTimeout(timer);
   }, [startLine, endLine]);
 
   useEffect(() => {
-    if (tab !== 'tree' && !path) return;
+    if (tab !== 'tree' && !path) {
+      setBusy(false);
+      return;
+    }
     let current = true;
     setBusy(true);
     setError('');
@@ -185,9 +192,10 @@ export function FileHistoryDialog({
                   aria-label="选区起始行"
                   min={1}
                   value={startLine}
-                  onInput={(event) =>
-                    setStartLine(Math.max(1, Number(event.currentTarget.value) || 1))
-                  }
+                  onInput={(event) => {
+                    const parsed = Number(event.currentTarget.value);
+                    if (Number.isFinite(parsed) && parsed >= 1) setStartLine(Math.floor(parsed));
+                  }}
                 />
               </label>
               <label>
@@ -195,11 +203,12 @@ export function FileHistoryDialog({
                 <input
                   type="number"
                   aria-label="选区结束行"
-                  min={startLine}
+                  min={1}
                   value={endLine}
-                  onInput={(event) =>
-                    setEndLine(Math.max(startLine, Number(event.currentTarget.value) || startLine))
-                  }
+                  onInput={(event) => {
+                    const parsed = Number(event.currentTarget.value);
+                    if (Number.isFinite(parsed) && parsed >= 1) setEndLine(Math.floor(parsed));
+                  }}
                 />
               </label>
             </>
@@ -412,6 +421,9 @@ export function FileHistoryDialog({
                     setInput(item.path);
                     setPath(item.path);
                     setRevision(revisionTree?.revision ?? null);
+                    setOffset(0);
+                    setBefore(undefined);
+                    setTarget(null);
                     setTab('history');
                   }}
                 >

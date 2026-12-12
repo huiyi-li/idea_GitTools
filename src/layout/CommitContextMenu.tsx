@@ -85,7 +85,7 @@ export function CommitContextMenu({
       </button>
       <button
         role="menuitem"
-        disabled={busy || !commit.parents[0]}
+        disabled={busy || !commit.parents[0] || !commits.some((item) => item.hash === commit.parents[0])}
         onClick={() => {
           const parent = commit.parents[0];
           if (!parent) return;
@@ -136,7 +136,8 @@ export function CommitContextMenu({
         disabled={
           busy ||
           !commit.parents[0] ||
-          status?.repository.head !== commit.hash ||
+          !status?.repository.branch ||
+          status.repository.head !== commit.hash ||
           status.repository.operation !== 'none' ||
           !!status.changes.length
         }

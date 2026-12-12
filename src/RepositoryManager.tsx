@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { open, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { call, type Status } from './api';
 import { Modal } from './ui/controls';
@@ -105,16 +105,28 @@ export function RepositoryManager({
     };
   }, [previewShelfFile]);
 
+  const loadGeneration = useRef(0);
+
   async function load() {
-    const [next, shelfEntries] = await Promise.all([
+    const generation = ++loadGeneration.current;
+    const [next, shelfResult] = await Promise.all([
       call<Management>('repository_management', { root }),
       tab === 'shelves'
-        ? call<ShelfEntry[]>('shelf_list', { root }).catch(() => null)
+        ? call<ShelfEntry[]>('shelf_list', { root }).then(
+            (entries) => ({ ok: true as const, entries }),
+            (err) => ({ ok: false as const, error: String(err) }),
+          )
         : Promise.resolve(undefined),
     ]);
+    if (generation !== loadGeneration.current) return;
     setData(next);
-    if (tab === 'shelves') {
-      setShelves(Array.isArray(shelfEntries) ? shelfEntries : []);
+    if (tab === 'shelves' && shelfResult) {
+      if (shelfResult.ok) {
+        setShelves(Array.isArray(shelfResult.entries) ? shelfResult.entries : []);
+      } else {
+        setShelves([]);
+        setError(shelfResult.error);
+      }
     }
     setRevision(previous => previous || initialRevision || next.status.repository.head || '');
     setRemote((previous) => previous || next.remotes[0]?.name || '');

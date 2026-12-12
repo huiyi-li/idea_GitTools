@@ -52,6 +52,13 @@ export function ReviewActions({
   const [job, setJob] = useState<{ id: string; reference: string }>();
   const [navigation, setNavigation] = useState<NavigationPreview>();
   const [result, setResult] = useState<NavigationResult | null>(null);
+  function closeModal() {
+    setOpened(false);
+    setError('');
+    setConfirm(false);
+    setJob(undefined);
+    setBody('');
+  }
   async function submit() {
     if (busy || !confirm) return;
     setBusy(true);
@@ -261,7 +268,7 @@ export function ReviewActions({
             </p>
           )}
           <div class="modal-actions">
-            <button disabled={busy} onClick={() => setOpened(false)}>
+            <button disabled={busy} onClick={closeModal}>
               关闭
             </button>
           </div>
@@ -422,6 +429,8 @@ export function InlineReview({
         onClick={() => {
           setOpened(true);
           setSent(false);
+          setError('');
+          setBody('');
         }}
       >
         评论所选行

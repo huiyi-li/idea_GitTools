@@ -12,7 +12,7 @@ import { buildChanges } from './shared/intellijDiff';
 import { ToolButton } from './ui/controls';
 import { EncodingSelect } from './ui/encoding-selector';
 import { useMinimapPreference } from './ui/editor-preferences';
-import { useSetting } from './state/settings';
+import { getSetting, useSetting } from './state/settings';
 import { codeMinimap, minimapRanges, setMinimapRanges, type MinimapRange } from './ui/minimap';
 import {
   diffLineHighlights,
@@ -1024,6 +1024,7 @@ export function DiffView({
                   root,
                   path: target.path,
                   line: selectedLine.current,
+                  customCommand: getSetting('externalEditorCommand') || undefined,
                 }).catch((e) => setError({ key, message: String(e) }))
               }
             >

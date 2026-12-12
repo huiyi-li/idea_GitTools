@@ -49,7 +49,7 @@ import { HistoryDialog, historyLabels, type OperationPreview } from './HistoryDi
 import type { PaletteCommand } from './CommandPalette';
 import { AppHeader } from './layout/AppHeader';
 import { CommitContextMenu } from './layout/CommitContextMenu';
-import { applySettingsToDocument, useSetting } from './state/settings';
+import { applySettingsToDocument, getSetting, useSetting } from './state/settings';
 import type { NavigationAction, NavigationPreview, NavigationRequest, NavigationResult, OperationRecord, RecoveryOverview } from './navigation/types';
 import './navigation/style.css';
 
@@ -545,7 +545,9 @@ export function App() {
     setDiscardError('');
     setNavigation(null);
     setNavigationResult(null);
+    setNavigationError('');
     setRevisionInput(null);
+    setInMemoryEditCommit(null);
     setRecovery(null);
     setRecoveryError('');
     setShowRecovery(false);
@@ -623,7 +625,8 @@ export function App() {
       setPage(hasCachedPage ? memoryRestored!.page! : EMPTY_PAGE);
       setSelected(memoryRestored?.selected ?? null);
       setDetails(null);
-      setView(memoryRestored?.view ?? persistedRestored?.view ?? view);
+      const nextView = memoryRestored?.view ?? persistedRestored?.view ?? view;
+      setView(nextView);
       setLoadingLog(!hasCachedPage);
       setLoadingDetails(false);
       const nextTarget = memoryRestored?.target;
@@ -640,7 +643,7 @@ export function App() {
       setLogFilters(memoryRestored?.filters ?? EMPTY_FILTERS);
       resetRepositoryUiState();
       lastHistorySignature.current = sig;
-      skipNextLogFetch.current = Boolean(hasCachedPage);
+      skipNextLogFetch.current = Boolean(hasCachedPage && nextView === 'log');
       setVersion((v) => v + 1);
       setHistoryVersion((v) => v + 1);
       const paths = [next.repository.root, ...recent.filter((p) => p !== next.repository.root)].slice(0, 8);
@@ -890,9 +893,9 @@ export function App() {
     writeChangeLists(root, next);
   }
 
-  function assignToChangeList(change: Change, listId: string) {
+  function assignToChangeList(change: Change, listId: string, baseLists = changeLists) {
     const paths = changeListPath(change);
-    const next = changeLists.map((list) => ({ ...list, paths: list.paths.filter((path) => !paths.includes(path)) }));
+    const next = baseLists.map((list) => ({ ...list, paths: list.paths.filter((path) => !paths.includes(path)) }));
     if (listId) {
       const target = next.find((list) => list.id === listId);
       if (target) target.paths = [...new Set([...target.paths, ...paths])];
@@ -905,29 +908,44 @@ export function App() {
     const name = newChangeListName.trim();
     if (!name) return;
     const list = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, name, paths: [] };
-    updateChangeLists([...changeLists, list]);
     setNewChangeListName('');
-    assignToChangeList(change, list.id);
+    assignToChangeList(change, list.id, [...changeLists, list]);
   }
 
   async function commit(list?: ChangeListGroup, pushAfter = false) {
     const path = root;
     if (!path || path !== activeRoot.current || status?.repository.root !== path) return;
+    if (conflicts.length) return;
     const allStaged = status?.changes.filter(staged) ?? [];
     const selectedFiles = allStaged.filter((change) => pathMatchesList(change, list));
     if (!selectedFiles.length) return;
+    const excluded = allStaged.filter((change) => !pathMatchesList(change, list));
+    const partiallyStagedExcluded = excluded.filter(unstaged);
+    if (partiallyStagedExcluded.length) {
+      setError(
+        `其他 Changelist 中存在部分暂存（按块/按行暂存）的文件（如 ${partiallyStagedExcluded[0].path}），为避免破坏部分暂存状态，请先处理该文件或切换至“全部更改”后再提交。`,
+      );
+      return;
+    }
     const success = await perform('提交', async () => {
-      const excluded = allStaged.filter((change) => !pathMatchesList(change, list));
       const excludedPaths = [...new Set(excluded.flatMap(changeListPath))];
       try {
         if (excludedPaths.length) await call('stage_paths', { root: path, paths: excludedPaths, unstage: true });
         await call('create_commit', { root: path, message });
         const nextMessages = [message.trim(), ...messageHistory.filter((item) => item !== message.trim())].slice(0, 30);
         setMessageHistory(nextMessages);
-        save(`commit.messages.${path}`, nextMessages);
+        try {
+          save(`commit.messages.${path}`, nextMessages);
+        } catch {
+          // ignore storage quota errors after commit succeeds
+        }
         setMessage('');
       } finally {
-        if (excludedPaths.length) await call('stage_paths', { root: path, paths: excludedPaths, unstage: false }).catch(() => {});
+        if (excludedPaths.length) {
+          await call('stage_paths', { root: path, paths: excludedPaths, unstage: false }).catch((e) =>
+            setError(`提交已完成，但恢复其他 Changelist 暂存状态失败：${String(e)}`),
+          );
+        }
         await refresh(path).catch((e) => setError(String(e)));
       }
     });
@@ -1275,7 +1293,10 @@ export function App() {
     return () => clearTimeout(timer);
   }, [notice]);
 
-  commitRef.current = () => commit();
+  commitRef.current = () => {
+    if (busy || conflicts.length || !stagedFiles.length) return Promise.resolve();
+    return commit(activeList);
+  };
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -1935,7 +1956,7 @@ export function App() {
                         onHunks={(change, area) => setHunks({ path: change.path, area })}
                         onIgnore={setIgnorePath}
                         onAssign={(change) => setChangeListTarget(change)}
-                        onOpenExternal={(path) => void call('open_in_editor', { root, path }).catch((e) => setError(String(e)))}
+                        onOpenExternal={(path) => void call('open_in_editor', { root, path, customCommand: getSetting('externalEditorCommand') || undefined }).catch((e) => setError(String(e)))}
                         onRevealExternal={(path) => void call('reveal_in_explorer', { root, path }).catch((e) => setError(String(e)))}
                         changeLists={changeLists}
                         groupByDir={groupFilesByDir}
@@ -1967,7 +1988,7 @@ export function App() {
                         onHunks={(change, area) => setHunks({ path: change.path, area })}
                         onIgnore={setIgnorePath}
                         onAssign={(change) => setChangeListTarget(change)}
-                        onOpenExternal={(path) => void call('open_in_editor', { root, path }).catch((e) => setError(String(e)))}
+                        onOpenExternal={(path) => void call('open_in_editor', { root, path, customCommand: getSetting('externalEditorCommand') || undefined }).catch((e) => setError(String(e)))}
                         onRevealExternal={(path) => void call('reveal_in_explorer', { root, path }).catch((e) => setError(String(e)))}
                         changeLists={changeLists}
                         unstage
@@ -2126,8 +2147,14 @@ export function App() {
         setShowMultiRepository(false);
         void (async () => {
           if (targetRoot !== root) {
-            await openPath(targetRoot, true, false, true);
+            const opened = await openPath(targetRoot, true, false, true);
+            if (!opened || activeRoot.current !== targetRoot) return;
           }
+          setBranch('');
+          setSearch('');
+          setSearchInput('');
+          setLogFilters(EMPTY_FILTERS);
+          setOffset(0);
           setView('log');
           setSelected(commitHash);
         })();

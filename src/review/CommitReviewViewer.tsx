@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { open } from '@tauri-apps/plugin-dialog';
 import { call, type Details } from '../api';
+import { getSetting } from '../state/settings';
 import { MergeAnalysis } from '../merge/analysis-client';
 import { buildChanges } from '../shared/intellijDiff';
 import { FileIcon, Modal, Split, ToolButton } from '../ui/controls';
@@ -150,6 +151,7 @@ export default function CommitReviewViewer({
 
   async function saveCurrentWorktree(content: string): Promise<boolean> {
     if (!value) return false;
+    const savedKey = key;
     const currentFile = value.document.current.file;
     setError('');
     try {
@@ -183,9 +185,11 @@ export default function CommitReviewViewer({
         document: updatedDocument,
         diffs: { ...value.diffs, current: updatedCurrentDiff },
       };
-      latest.current = updatedEntry;
-      cache.current.set(key, updatedEntry);
-      setLoaded(updatedEntry);
+      cache.current.set(savedKey, updatedEntry);
+      if (latest.current?.key === savedKey) {
+        latest.current = updatedEntry;
+        setLoaded(updatedEntry);
+      }
       onSaved?.();
       return true;
     } catch (e) {
@@ -198,7 +202,11 @@ export default function CommitReviewViewer({
     const targetPath = value?.document.current.file.path ?? path;
     setError('');
     try {
-      await call('open_in_editor', { root, path: targetPath });
+      await call('open_in_editor', {
+        root,
+        path: targetPath,
+        customCommand: getSetting('externalEditorCommand') || undefined,
+      });
     } catch (e) {
       setError(String(e));
     }
