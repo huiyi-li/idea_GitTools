@@ -1,6 +1,6 @@
 # Maintainer: IdeaGitTool contributors
 pkgname=ideagittool
-pkgver=0.4.12
+pkgver=0.5.0
 pkgrel=1
 pkgdesc="Lightweight standalone IdeaGitTool Git client"
 arch=('x86_64')
@@ -31,7 +31,7 @@ prepare() {
 build() {
   cd "${srcdir}/idea_GitTools-${pkgver}"
   npm run build
-  cargo build --locked --release --manifest-path src-tauri/Cargo.toml
+  cargo build --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
 }
 
 package() {

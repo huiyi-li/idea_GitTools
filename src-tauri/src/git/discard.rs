@@ -162,6 +162,7 @@ impl WorktreeBackup {
                         if let Ok(meta) = fs::symlink_metadata(path) {
                             if meta.file_type().is_file() && meta.permissions().readonly() {
                                 let mut perms = meta.permissions();
+                                #[allow(clippy::permissions_set_readonly_false)]
                                 perms.set_readonly(false);
                                 let _ = fs::set_permissions(path, perms);
                             }

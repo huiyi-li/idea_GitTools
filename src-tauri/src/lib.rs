@@ -711,7 +711,7 @@ async fn open_in_terminal(root: String, state: State<'_, AppState>) -> Result<()
         ps.creation_flags(0x08000000);
         ps.spawn()
             .map_err(|e| format!("打开系统终端失败：{e}"))?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     {
@@ -719,7 +719,7 @@ async fn open_in_terminal(root: String, state: State<'_, AppState>) -> Result<()
             .args(["-a", "Terminal", &dir_text])
             .spawn()
             .map_err(|e| format!("打开系统终端失败：{e}"))?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {

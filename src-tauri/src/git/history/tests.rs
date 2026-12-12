@@ -247,7 +247,7 @@ async fn rebase_replays_current_branch_without_moving_other_branches() {
 #[tokio::test]
 async fn started_merge_and_rebase_conflicts_use_the_existing_merge_manager() {
     for action in [HistoryAction::Merge, HistoryAction::Rebase] {
-        let (dir, mut git) = setup().await;
+        let (dir, git) = setup().await;
         diverge(&git, true).await;
         let operation = request(&git, action, "refs/heads/feature").await;
         run(dir.path(), &["config", "rebase.updateRefs", "true"]);
@@ -295,7 +295,7 @@ async fn started_merge_and_rebase_conflicts_use_the_existing_merge_manager() {
 #[tokio::test]
 async fn squash_merge_stages_a_single_result_and_conflicts_resolve_through_the_merge_manager() {
     for conflict in [false, true] {
-        let (_dir, mut git) = setup().await;
+        let (_dir, git) = setup().await;
         diverge(&git, conflict).await;
         let mut operation = request(&git, HistoryAction::Merge, "refs/heads/feature").await;
         let head = operation.expected_head.clone();
@@ -338,7 +338,7 @@ async fn squash_merge_stages_a_single_result_and_conflicts_resolve_through_the_m
 #[tokio::test]
 async fn cherry_pick_and_revert_conflicts_can_abort_or_resolve_and_continue() {
     for action in [HistoryAction::CherryPick, HistoryAction::Revert] {
-        let (dir, mut git) = setup().await;
+        let (dir, git) = setup().await;
         let feature = diverge(&git, true).await;
         let target = match action {
             HistoryAction::Revert => {
@@ -475,7 +475,7 @@ async fn comparison_is_a_read_only_snapshot_with_renames_deletions_and_binary_fi
 
 #[tokio::test]
 async fn an_empty_cherry_pick_can_be_skipped_without_changing_head() {
-    let (_dir, mut git) = setup().await;
+    let (_dir, git) = setup().await;
     let target = write_commit(&git, "added.txt", "already present\n", "existing change").await;
     assert!(git
         .start_history(request(&git, HistoryAction::CherryPick, &target).await)
@@ -492,7 +492,7 @@ async fn an_empty_cherry_pick_can_be_skipped_without_changing_head() {
 
 #[tokio::test]
 async fn commit_hook_failure_keeps_cherry_pick_state_for_retry() {
-    let (dir, mut git) = setup().await;
+    let (dir, git) = setup().await;
     let target = diverge(&git, false).await;
     let hook = dir.path().join(".git/hooks/prepare-commit-msg");
     fs::write(&hook, "#!/bin/sh\necho rejected-by-hook >&2\nexit 1\n").unwrap();

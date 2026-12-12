@@ -47,6 +47,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
       - name: Build signed installer and update manifest
         run: npm run package
         env:
@@ -97,7 +99,7 @@ jobs:
       - run: npm test
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - name: Build Linux deb, rpm, AppImage & updater sig
-        run: npx tauri build
+        run: npx tauri build --features custom-protocol
       - name: Package portable Linux tar.gz
         run: python3 scripts/package_linux_tarball.py "${{ github.ref_name }}"
       - name: Validate Arch PKGBUILD syntax
@@ -222,6 +224,7 @@ jobs:
           print("Published assets:", names)
           for required in [
               "IdeaGitTool.exe",
+              "IdeaGitTool.msi",
               "IdeaGitTool-setup.exe",
               "IdeaGitTool-setup.exe.sig",
               f"IdeaGitTool_{version}_windows-x64.zip",

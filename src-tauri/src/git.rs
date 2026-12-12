@@ -156,7 +156,9 @@ impl Git {
             .await?;
         let parts: Vec<_> = stash_data.split_terminator('\0').collect();
         Ok(parts
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| Stash {
                 reference: p[0].into(),
                 hash: p[1].into(),
@@ -656,7 +658,9 @@ impl Git {
             .collect();
         let parts: Vec<_> = stash_data.split_terminator('\0').collect();
         let stashes = parts
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| Stash {
                 reference: p[0].into(),
                 hash: p[1].into(),
@@ -1406,7 +1410,9 @@ fn should_emit_console(args: &[&str]) -> bool {
     )
 }
 
-fn parse_status_v2(bytes: &[u8]) -> Result<(Option<String>, Option<String>, Vec<Change>), String> {
+type ParsedStatusV2 = (Option<String>, Option<String>, Vec<Change>);
+
+fn parse_status_v2(bytes: &[u8]) -> Result<ParsedStatusV2, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "A filename is not UTF-8.")?;
     let mut records = text.split_terminator('\0');
     let mut head = None;
@@ -1620,11 +1626,11 @@ fn parse_commits(bytes: &[u8]) -> Result<Vec<Commit>, String> {
     // Fixed-width records preserve empty parents and decorations, which also
     // produce adjacent NULs. The eighth field is Git's record separator.
     let fields: Vec<_> = text.split_terminator('\0').collect();
-    let records = fields.chunks_exact(8);
-    if !records.remainder().is_empty() {
+    let (chunks, remainder) = fields.as_chunks::<8>();
+    if !remainder.is_empty() {
         return Err("Incomplete Git log record.".into());
     }
-    records.map(parse_commit).collect()
+    chunks.iter().map(|chunk| parse_commit(chunk)).collect()
 }
 
 #[cfg(test)]

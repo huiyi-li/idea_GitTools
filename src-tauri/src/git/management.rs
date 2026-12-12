@@ -273,7 +273,7 @@ mod tests {
 
     #[tokio::test]
     async fn stash_clear_checks_the_whole_list_and_pop_conflicts_retain_the_stash() {
-        let (directory, mut git, _) = tracked().await;
+        let (directory, git, _) = tracked().await;
         std::fs::write(directory.path().join("file.txt"), "stash contents\n").unwrap();
         git.save_stash("original").await.unwrap();
         let original = git.status().await.unwrap().stashes;

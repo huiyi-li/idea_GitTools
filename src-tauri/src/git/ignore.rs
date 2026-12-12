@@ -85,11 +85,8 @@ impl Git {
                 return Err(String::from_utf8_lossy(&output.stderr).into());
             }
             let text = std::str::from_utf8(&output.stdout).map_err(|_| "忽略规则不是 UTF-8")?;
-            for fields in text
-                .split_terminator('\0')
-                .collect::<Vec<_>>()
-                .chunks_exact(4)
-            {
+            let raw_fields: Vec<_> = text.split_terminator('\0').collect();
+            for fields in raw_fields.as_chunks::<4>().0 {
                 matches.push(IgnoreMatch {
                     source: fields[0].into(),
                     line: fields[1].parse().map_err(|_| "忽略规则行号无效")?,
