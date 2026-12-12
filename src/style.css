@@ -43,16 +43,25 @@ button.primary:hover:not(:disabled) {
   background: #467ff2;
 }
 input:not([type='checkbox']),
-textarea {
+textarea,
+select {
   color: var(--fg);
   background: var(--bg-input);
   border: 1px solid var(--border-control);
-  border-radius: 4px;
+  border-radius: 5px;
   padding: 5px 8px;
   outline: none;
+  transition: border-color 0.12s ease;
+}
+select {
+  padding: 3px 8px;
+  height: 26px;
+  font-size: 12px;
+  cursor: pointer;
 }
 input:focus,
-textarea:focus {
+textarea:focus,
+select:focus {
   border-color: var(--focus);
 }
 input[type='checkbox'] {
@@ -126,9 +135,6 @@ input[type='checkbox'] {
 
 .submodule-state {
   color: var(--fg-info);
-}
-.mono {
-  font-family: Consolas, 'Courier New', monospace;
 }
 .spacer {
   flex: 1;
@@ -220,14 +226,14 @@ input[type='checkbox'] {
   padding: 5px 8px;
 }
 .app-header {
-  height: 44px;
-  padding: 0 12px;
+  height: 40px;
+  padding: 0 10px;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   flex: none;
   background: var(--bg);
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
 }
 .brand {
   display: flex;
@@ -263,7 +269,7 @@ input[type='checkbox'] {
   border-bottom-right-radius: 0;
 }
 .repository-switcher .action-menu .tool-button {
-  height: 30px;
+  height: 28px;
   border-left: 1px solid var(--separator);
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
@@ -281,8 +287,9 @@ input[type='checkbox'] {
   gap: 7px;
   min-width: 0;
   max-width: 260px;
-  height: 30px;
-  padding: 3px 6px;
+  height: 28px;
+  padding: 3px 7px;
+  border-radius: 5px;
 }
 .current-branch-chip {
   display: flex;
@@ -292,12 +299,20 @@ input[type='checkbox'] {
   min-width: 0;
   color: var(--fg-info);
   font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: var(--bg-tag);
 }
 .header-actions {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+}
+.header-actions .tool-button {
+  height: 28px;
+  min-width: 28px;
+  border-radius: 5px;
 }
 .header-actions .tool-button:has(span:not(.ui-icon)) {
   padding-inline: 7px;
@@ -337,29 +352,32 @@ input[type='checkbox'] {
 .workspace-tabs {
   display: flex;
   align-items: center;
-  gap: 0;
-  height: 36px;
+  gap: 2px;
+  height: 32px;
   flex: none;
-  border-bottom: 1px solid var(--border);
+  padding: 0 4px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 .tool-window-title {
   font-weight: 600;
-  padding: 0 16px;
+  padding: 0 12px;
   font-size: 12px;
+  color: var(--fg-info);
 }
 .workspace-tabs > button {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   height: 100%;
-  padding: 0 14px;
+  padding: 0 12px;
   border-radius: 0;
   border-bottom: 2px solid transparent;
   font-size: 12px;
 }
 .workspace-tabs > button.active {
   border-bottom-color: var(--accent);
-  background: var(--bg-action-hover);
+  color: var(--fg-strong);
+  background: transparent;
 }
 .workspace-tabs .operation {
   color: var(--fg-warning);
@@ -403,22 +421,36 @@ input[type='checkbox'] {
   overflow: hidden;
 }
 .split-handle {
-  width: 5px;
-  flex: 0 0 5px;
+  width: 1px;
+  flex: 0 0 1px;
   cursor: col-resize;
   touch-action: none;
-  background: var(--border);
+  background: var(--border-subtle);
   position: relative;
+  z-index: 2;
   outline: none;
+  transition: background-color 0.12s ease;
+}
+.split-handle::after {
+  content: '';
+  position: absolute;
+  inset: 0 -3px;
+  cursor: col-resize;
 }
 .split.vertical > .split-handle {
   width: auto;
-  height: 5px;
+  height: 1px;
+  flex: 0 0 1px;
+  cursor: row-resize;
+}
+.split.vertical > .split-handle::after {
+  inset: -3px 0;
   cursor: row-resize;
 }
 .split-handle:hover,
 .split-handle:focus-visible {
   background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 .sidebar {
   display: flex;
@@ -447,9 +479,10 @@ input[type='checkbox'] {
 .panel-heading button {
   font-size: 12px;
 }
-.changes-panel > .panel-heading { height: auto; flex-wrap: wrap; padding-top: 5px; padding-bottom: 5px; }
+.changes-panel > .panel-heading { height: auto; flex-wrap: wrap; gap: 6px; padding: 6px 10px; }
 .changes-panel > .panel-heading > span:first-child { flex-shrink: 0; white-space: nowrap; }
-.changes-panel > .panel-heading > label { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.changes-panel > .panel-heading > label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 11px; color: var(--fg-info); }
+.change-list-filter select { max-width: 120px; height: 24px; padding: 1px 6px; }
 .branches-panel {
   display: flex;
   flex: 1;
@@ -516,10 +549,11 @@ input[type='checkbox'] {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
+  width: calc(100% - 8px);
+  margin: 0 4px;
   min-width: 0;
   text-align: left;
-  border-radius: 0;
+  border-radius: 4px;
   padding: 4px 8px;
   min-height: 26px;
   font-size: 12px;
@@ -529,8 +563,12 @@ input[type='checkbox'] {
   background: var(--bg-selection);
 }
 .branch-line .branch-item {
-  padding-left: 25px;
-  padding-right: 24px;
+  padding-left: 22px;
+  padding-right: 10px;
+}
+.branch-line:hover .branch-item,
+.branch-line:focus-within .branch-item {
+  padding-right: 52px;
 }
 .current-branch .branch-item {
   font-weight: 600;
@@ -540,7 +578,7 @@ input[type='checkbox'] {
   gap: 4px;
   flex: none;
   margin-left: auto;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -552,18 +590,24 @@ input[type='checkbox'] {
 }
 .branch-actions {
   position: absolute;
-  right: 2px;
-  opacity: 0.65;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.1s ease;
 }
 .branch-actions .tool-button {
-  width: 23px;
-  min-width: 23px;
-  height: 23px;
-  background: var(--bg);
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  background: transparent;
 }
 .branch-line:hover .branch-actions,
 .branch-line:focus-within .branch-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 .operation-summary {
   display: grid;
@@ -738,11 +782,11 @@ input[type='checkbox'] {
 .log-columns,
 .commit-row {
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) 90px 118px 65px;
+  grid-template-columns: minmax(200px, 1fr) 98px 124px 68px;
   align-items: center;
   column-gap: 8px;
   padding-right: 8px;
-  min-width: 485px;
+  min-width: 510px;
 }
 .log-columns {
   color: var(--fg-info);
@@ -767,6 +811,7 @@ input[type='checkbox'] {
 .commit-row.selected,
 .commit-row.selected:hover {
   background: var(--bg-selection);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 .commit-subject {
   min-width: 0;
@@ -782,13 +827,14 @@ input[type='checkbox'] {
 }
 .ref-label {
   display: inline-block;
-  padding: 0 5px;
-  line-height: 17px;
+  padding: 0 6px;
+  line-height: 18px;
   margin-right: 5px;
-  border-radius: 3px;
+  border-radius: 4px;
   color: var(--ref-local);
-  background: var(--bg-tag);
-  font-size: 10px;
+  background: color-mix(in srgb, var(--ref-local) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ref-local) 30%, transparent);
+  font-size: 11px;
   max-width: 170px;
   overflow: hidden;
   vertical-align: middle;
@@ -796,11 +842,18 @@ input[type='checkbox'] {
 }
 .ref-label.remote {
   color: var(--ref-remote);
+  background: color-mix(in srgb, var(--ref-remote) 14%, transparent);
+  border-color: color-mix(in srgb, var(--ref-remote) 30%, transparent);
 }
 .ref-label.tag {
+  color: var(--ref-tag);
+  background: var(--bg-tag);
   border: 1px solid var(--border-subtle);
 }
 .ref-label.head {
+  color: var(--ref-head);
+  background: color-mix(in srgb, var(--ref-head) 16%, transparent);
+  border-color: color-mix(in srgb, var(--ref-head) 38%, transparent);
   font-weight: 600;
 }
 .graph-jump-edge {
@@ -903,6 +956,8 @@ input[type='checkbox'] {
   display: flex;
   min-height: 27px;
   align-items: center;
+  margin: 0 4px;
+  border-radius: 4px;
 }
 .file-row:hover {
   background: var(--bg-row-hover);
@@ -916,21 +971,45 @@ input[type='checkbox'] {
   display: flex;
   align-items: center;
   text-align: left;
-  border-radius: 0;
-  padding: 4px 9px;
+  border-radius: 4px;
+  padding: 4px 7px;
   gap: 6px;
   font-size: 12px;
 }
 .file-status {
-  font:
-    10px Consolas,
-    monospace;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
   color: var(--status-modified);
-  width: 11px;
+  background: color-mix(in srgb, var(--status-modified) 14%, transparent);
   flex: none;
 }
-.file-status.conflict {
+.file-status.status-added {
+  color: var(--status-added);
+  background: color-mix(in srgb, var(--status-added) 16%, transparent);
+}
+.file-status.status-deleted {
+  color: var(--status-deleted);
+  background: color-mix(in srgb, var(--status-deleted) 16%, transparent);
+}
+.file-status.status-renamed {
+  color: var(--status-merged);
+  background: color-mix(in srgb, var(--status-merged) 16%, transparent);
+}
+.file-status.status-unknown {
+  color: var(--status-unknown);
+  background: color-mix(in srgb, var(--status-unknown) 16%, transparent);
+}
+.file-status.conflict,
+.file-status.status-conflict {
   color: var(--status-conflict);
+  background: color-mix(in srgb, var(--status-conflict) 18%, transparent);
 }
 .file-directory {
   color: var(--fg-info);
@@ -941,13 +1020,27 @@ input[type='checkbox'] {
 .file-name {
   max-width: 75%;
 }
+.file-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.1s ease;
+}
+.file-row:hover .file-row-actions,
+.file-row.selected .file-row-actions,
+.file-row:focus-within .file-row-actions {
+  opacity: 1;
+}
 .file-action {
-  margin-right: 5px;
-  padding: 2px 5px;
+  padding: 2px 6px;
   flex-shrink: 0;
   gap: 3px;
-  height: 24px;
-  display: flex;
+  height: 22px;
+  font-size: 11px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
 }
@@ -1005,31 +1098,113 @@ input[type='checkbox'] {
 .commit-panel {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 12px;
+  gap: 8px;
+  padding: 10px 12px 12px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg);
   flex: none;
+}
+.commit-repository-boundary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  color: var(--fg-info);
+}
+.commit-repository-boundary strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+.commit-repository-boundary small {
+  font-size: 11px;
+  color: var(--fg-info);
+}
+.commit-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.commit-history-field {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 65%;
+}
+.commit-history-field select {
+  width: 100%;
+  height: 24px;
+  padding: 1px 6px;
+}
+.commit-helper-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.commit-helper-row button {
+  font-size: 11px;
+  padding: 3px 8px;
+  height: 24px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  border-radius: 4px;
+}
+.commit-helper-row button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-control);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 .commit-panel label {
   font-size: 12px;
   color: var(--fg-info);
 }
 .commit-panel textarea {
-  height: 115px;
-  min-height: 70px;
+  height: 92px;
+  min-height: 64px;
   resize: vertical;
-  max-height: 230px;
-  line-height: 20px;
-  background: var(--bg-editor);
+  max-height: 220px;
+  line-height: 19px;
+  background: var(--bg-input);
 }
 .commit-summary {
   display: flex;
   color: var(--fg-info);
   font-size: 11px;
 }
-.commit-panel .primary {
-  align-self: flex-start;
+.commit-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.commit-actions-row .primary {
+  flex: 1;
+}
+.commit-actions-row button:not(.primary) {
+  min-height: 30px;
+  padding: 5px 12px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-input);
+  border-radius: 5px;
+}
+.commit-actions-row button:not(.primary):hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--fg-secondary);
 }
 .diff-panel {
   display: flex;
@@ -1054,29 +1229,56 @@ input[type='checkbox'] {
   overflow: hidden;
 }
 .diff-editors > div:first-child {
-  border-right: 1px solid var(--border-control);
+  border-right: 1px solid var(--border-subtle);
+}
+.diff-external-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.diff-external-tools select {
+  height: 24px;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+.diff-external-tools button {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  border-radius: 4px;
+}
+.diff-external-tools button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-control);
 }
 .diff-labels {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
   background: var(--bg);
   border-bottom: 1px solid var(--border-subtle);
-  height: 26px;
+  min-height: 28px;
   flex: none;
-  padding: 0 12px;
+  padding: 3px 12px;
   color: var(--fg-info);
   font-size: 11px;
 }
 .diff-labels label {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
 }
 .diff-nav-tools,
 .diff-edit-tools {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .diff-change-count {
@@ -1084,35 +1286,37 @@ input[type='checkbox'] {
 }
 .diff-save-btn,
 .diff-revert-btn {
-  height: 20px;
-  padding: 0 7px;
+  height: 22px;
+  padding: 0 8px;
   font-size: 11px;
-  border-radius: 3px;
+  border-radius: 4px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-input);
 }
 .diff-cursor-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 1px 6px;
-  border-radius: 3px;
+  border-radius: 4px;
   background: var(--bg-input);
   border: 1px solid var(--border-subtle);
   color: var(--fg);
   font-size: 11px;
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
 }
 .diff-jump-input {
-  width: 52px;
-  height: 20px;
-  padding: 0 4px;
+  width: 54px;
+  height: 22px;
+  padding: 0 5px;
   font-size: 11px;
-  border-radius: 3px;
+  border-radius: 4px;
   background: var(--bg-input);
   color: var(--fg);
   border: 1px solid var(--border-control);
 }
 .is-editing-pane {
-  box-shadow: inset 0 0 0 1px #56a8f5;
+  box-shadow: inset 0 0 0 1px var(--diff-cursor);
 }
 .cm-editor,
 .cm-scroller,
@@ -1123,47 +1327,47 @@ input[type='checkbox'] {
 }
 .cm-content {
   cursor: text;
-  caret-color: #56a8f5;
+  caret-color: var(--diff-cursor);
 }
 .cm-lineNumbers .cm-gutterElement {
   cursor: pointer;
 }
 .cm-editor .cm-cursor,
 .cm-editor .cm-dropCursor {
-  border-left: 2px solid #56a8f5 !important;
+  border-left: 2px solid var(--diff-cursor) !important;
   margin-left: -1px;
 }
 .cm-editor.cm-focused > .cm-scroller > .cm-cursorLayer .cm-cursor {
   display: block !important;
 }
 .cm-editor .cm-activeLine {
-  background-color: rgba(86, 168, 245, 0.12);
+  background-color: var(--diff-active-bg);
 }
 .cm-editor.cm-focused .cm-activeLine {
-  background-color: rgba(86, 168, 245, 0.22);
-  box-shadow: inset 2px 0 0 #56a8f5;
+  background-color: color-mix(in srgb, var(--diff-cursor) 18%, transparent);
+  box-shadow: inset 2px 0 0 var(--diff-cursor);
 }
 .cm-editor .cm-activeLineGutter {
-  background-color: rgba(86, 168, 245, 0.18) !important;
+  background-color: var(--diff-active-bg) !important;
   color: var(--fg) !important;
   font-weight: 600;
 }
 .cm-editor .cm-selectionBackground,
 .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
-  background-color: rgba(53, 116, 240, 0.36) !important;
+  background-color: color-mix(in srgb, var(--accent) 34%, transparent) !important;
 }
 .line-added {
-  background: #4f9c4930;
+  background: var(--diff-insert-bg);
 }
 .line-removed {
-  background: #de6a6630;
+  background: var(--diff-delete-bg);
 }
 .word-added {
-  background: #4f9c4966;
+  background: var(--diff-insert-word);
   border-radius: 2px;
 }
 .word-removed {
-  background: #de6a6666;
+  background: var(--diff-delete-word);
   border-radius: 2px;
 }
 .branch-dir-group,
@@ -1320,8 +1524,8 @@ input[type='checkbox'] {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 10;
-  background: #0008;
+  z-index: 100;
+  background: rgba(0, 0, 0, 0.52);
   display: grid;
   place-items: center;
 }
@@ -1358,25 +1562,27 @@ input[type='checkbox'] {
   background: var(--bg-selection);
 }
 .modal {
-  width: 430px;
+  width: 440px;
   max-width: 90vw;
   max-height: calc(100vh - 32px);
   overflow-y: auto;
   background: var(--bg-popup);
   border: 1px solid var(--border-popup);
-  border-radius: 6px;
-  padding: 20px;
+  border-radius: 10px;
+  padding: 20px 22px;
   box-shadow: var(--shadow);
 }
 .modal h2 {
-  margin: 0 0 20px;
+  margin: 0 0 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
   font-size: 14px;
   font-weight: 600;
 }
 .modal label {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   font-size: 12px;
 }
 .modal p {
@@ -1390,7 +1596,22 @@ input[type='checkbox'] {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 22px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+.modal-actions button:not(.primary),
+.welcome-actions button:not(.primary) {
+  min-height: 30px;
+  padding: 4px 14px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-input);
+  border-radius: 5px;
+}
+.modal-actions button:not(.primary):hover:not(:disabled),
+.welcome-actions button:not(.primary):hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--fg-secondary);
 }
 @media (max-width: 1100px) {
   .header-actions .tool-button > span:not(.ui-icon) {
@@ -1427,7 +1648,7 @@ input[type='checkbox'] {
 .ignore-rules summary { cursor: pointer; }
 .ignore-rules pre { max-height: 160px; overflow: auto; }
 .ignore-rules-editor { display: grid; gap: 8px; }
-.ignore-rules-editor textarea { width: 100%; font-family: Consolas, monospace; }
+.ignore-rules-editor textarea { width: 100%; font-family: var(--font-mono); }
 .ignore-file-list { display: grid; max-height: 200px; overflow: auto; margin-top: 8px; }
 .ignore-file-list button { text-align: left; padding: 5px 8px; border-radius: 0; overflow-wrap: anywhere; }
 .ignore-file-list button.selected { background: var(--bg-selection); }
@@ -1454,7 +1675,7 @@ input[type='checkbox'] {
   padding: 4px;
   cursor: pointer;
 }
-.multi-commit-row[aria-pressed='true'] { background: var(--selection); }
+.multi-commit-row[aria-pressed='true'] { background: var(--bg-selection); }
 .multi-commit-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cm-inline-blame {
   margin-left: 18px;

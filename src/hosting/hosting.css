@@ -70,7 +70,7 @@
   gap: 8px;
   white-space: normal;
   overflow-wrap: anywhere;
-  border-bottom: 1px solid var(--border-control);
+  border-bottom: 1px solid var(--border-subtle);
 }
 .hosting-review-row {
   flex-direction: column;
@@ -139,7 +139,7 @@
 }
 .hosting-tabs {
   display: flex;
-  border-bottom: 1px solid var(--border-control);
+  border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 .hosting-tabs button {
@@ -175,7 +175,7 @@
   user-select: text;
 }
 .hosting-comments article {
-  border-top: 1px solid var(--border-control);
+  border-top: 1px solid var(--border-subtle);
   padding: 12px 0;
 }
 .hosting-commit,
@@ -183,7 +183,7 @@
   display: flex;
   gap: 10px;
   padding: 12px 0;
-  border-bottom: 1px solid var(--border-control);
+  border-bottom: 1px solid var(--border-subtle);
   overflow-wrap: anywhere;
 }
 .hosting-commit span,

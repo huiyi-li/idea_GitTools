@@ -327,7 +327,7 @@ export function DiffEditors({
           color: 'var(--fg)',
         },
         '.cm-scroller': {
-          fontFamily: 'Consolas, monospace',
+          fontFamily: 'var(--font-mono)',
           lineHeight: 'var(--editor-line-height, 20px)',
           overflow: 'auto',
         },

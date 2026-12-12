@@ -24,7 +24,7 @@
   padding: 7px 10px;
   flex-wrap: wrap;
   flex-shrink: 0;
-  border-bottom: 1px solid var(--border-control);
+  border-bottom: 1px solid var(--border-subtle);
 }
 .review-toolbar label {
   display: inline-flex;
@@ -83,7 +83,7 @@
   min-width: 0;
   min-height: 0;
   flex: 1;
-  border-right: 1px solid var(--border-control);
+  border-right: 1px solid var(--border-subtle);
 }
 .review-code-pane:last-child {
   border-right: 0;
@@ -94,7 +94,7 @@
   gap: 4px;
   padding: 8px 10px;
   background: var(--bg);
-  border-bottom: 1px solid var(--border-control);
+  border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 .review-code-pane small {

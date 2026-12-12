@@ -145,6 +145,18 @@ const ChangeList = memo(function ChangeList({
   busy: boolean;
 }) {
   function renderRow(change: Change, hideDir = false) {
+    const statusCode = change.conflict ? 'U' : change.index === ' ' ? change.workTree : change.index;
+    const statusTone = change.conflict
+      ? 'conflict'
+      : statusCode === 'A'
+        ? 'added'
+        : statusCode === 'D'
+          ? 'deleted'
+          : statusCode === 'R'
+            ? 'renamed'
+            : statusCode === '?'
+              ? 'unknown'
+              : 'modified';
     return (
       <div
         class={`file-row ${selected === change.path ? 'selected' : ''}`}
@@ -164,8 +176,8 @@ const ChangeList = memo(function ChangeList({
           }}
           title={change.oldPath ? `${change.oldPath} → ${change.path}` : change.path}
         >
-          <span class={`file-status ${change.conflict ? 'conflict' : ''}`}>
-            {change.conflict ? 'U' : change.index === ' ' ? change.workTree : change.index}
+          <span class={`file-status status-${statusTone} ${change.conflict ? 'conflict' : ''}`}>
+            {statusCode}
           </span>
           <FileIcon path={change.path} />
           <span class="file-name ellipsis">{change.path.split('/').pop()}</span>
@@ -175,40 +187,48 @@ const ChangeList = memo(function ChangeList({
             </span>
           )}
         </button>
-        {onStage && (
-          <button
-            class="file-action"
-            disabled={busy || change.conflict}
-            title={unstage ? '取消暂存' : '暂存此文件'}
-            aria-label={`${unstage ? '取消暂存' : '暂存'} ${change.path}`}
-            onClick={() => onStage([change], !!unstage)}
-          >
-            <Icon name={unstage ? 'general/remove' : 'general/add'} />
-            <span>{unstage ? '取消暂存' : '暂存'}</span>
-          </button>
-        )}
-        {onDiscard && (
-          <ActionMenu label={`文件操作 ${change.path}`} text="操作" disabled={busy || change.conflict}>
-            {!unstage && (
-              <button onClick={() => onDiscard([change], 'unstaged')}>放弃未暂存更改…</button>
-            )}
-            {unstage && <button onClick={() => onStage?.([change], true)}>取消暂存</button>}
-            {onHunks && (
-              <button onClick={() => onHunks(change, unstage ? 'staged' : 'unstaged')}>
-                {unstage ? '按块／按行取消暂存…' : '按块／按行暂存…'}
+        {(onStage || onDiscard) && (
+          <span class="file-row-actions">
+            {onStage && (
+              <button
+                class="file-action"
+                disabled={busy || change.conflict}
+                title={unstage ? '取消暂存' : '暂存此文件'}
+                aria-label={`${unstage ? '取消暂存' : '暂存'} ${change.path}`}
+                onClick={() => onStage([change], !!unstage)}
+              >
+                <Icon name={unstage ? 'general/remove' : 'general/add'} />
+                <span>{unstage ? '取消暂存' : '暂存'}</span>
               </button>
             )}
-            {onAssign && changeLists && <button onClick={() => onAssign(change)}>移动到 Changelist…</button>}
-            <button onClick={() => onDiscard([change], 'all')}>放弃此文件全部更改…</button>
-            {onIgnore && <button onClick={() => onIgnore(change.path)}>忽略规则／停止跟踪…</button>}
-            {(onOpenExternal || onRevealExternal) && <hr />}
-            {onOpenExternal && change.workTree !== 'D' && change.index !== 'D' && (
-              <button onClick={() => onOpenExternal(change.path)}>在外部编辑器中打开</button>
+            {onDiscard && (
+              <ActionMenu label={`文件操作 ${change.path}`} disabled={busy || change.conflict}>
+                {() => (
+                  <>
+                    {!unstage && (
+                      <button onClick={() => onDiscard([change], 'unstaged')}>放弃未暂存更改…</button>
+                    )}
+                    {unstage && <button onClick={() => onStage?.([change], true)}>取消暂存</button>}
+                    {onHunks && (
+                      <button onClick={() => onHunks(change, unstage ? 'staged' : 'unstaged')}>
+                        {unstage ? '按块／按行取消暂存…' : '按块／按行暂存…'}
+                      </button>
+                    )}
+                    {onAssign && changeLists && <button onClick={() => onAssign(change)}>移动到 Changelist…</button>}
+                    <button onClick={() => onDiscard([change], 'all')}>放弃此文件全部更改…</button>
+                    {onIgnore && <button onClick={() => onIgnore(change.path)}>忽略规则／停止跟踪…</button>}
+                    {(onOpenExternal || onRevealExternal) && <hr />}
+                    {onOpenExternal && change.workTree !== 'D' && change.index !== 'D' && (
+                      <button onClick={() => onOpenExternal(change.path)}>在外部编辑器中打开</button>
+                    )}
+                    {onRevealExternal && (
+                      <button onClick={() => onRevealExternal(change.path)}>在资源管理器中显示</button>
+                    )}
+                  </>
+                )}
+              </ActionMenu>
             )}
-            {onRevealExternal && (
-              <button onClick={() => onRevealExternal(change.path)}>在资源管理器中显示</button>
-            )}
-          </ActionMenu>
+          </span>
         )}
       </div>
     );
@@ -1955,24 +1975,32 @@ export function App() {
                     </details>
                   </div>
                   <div class="commit-panel">
-                    <div class="commit-repository-boundary" aria-label="本次提交仓库"><strong>仅提交当前仓库</strong><span class="mono selectable">{root}</span><small>{status.repository.branch ?? 'Detached HEAD'} · 不包含工作区其他仓库</small></div>
-                    <label for="commit-message">提交说明</label>
-                    <label class="commit-history-field">
-                      提交说明历史
-                      <select
-                        aria-label="提交说明历史"
-                        disabled={!!busy || !messageHistory.length}
-                        value=""
-                        onChange={(event) => {
-                          if (event.currentTarget.value) setMessage(event.currentTarget.value);
-                        }}
-                      >
-                        <option value="">选择历史说明</option>
-                        {messageHistory.map((item, index) => <option key={`${item}-${index}`} value={item}>{item}</option>)}
-                      </select>
-                    </label>
-                    <button type="button" title="根据已暂存文件的变更类型和路径，使用本地规则生成提交说明摘要" disabled={!!busy || !stagedFiles.length} onClick={() => void generateCommitMessage()}>生成变更摘要</button>
-                    <button disabled={!!busy || !status.repository.head || !['none', 'rebase'].includes(status.repository.operation)} onClick={() => setShowAmend(true)}>Amend 最近提交…</button>
+                    <div class="commit-repository-boundary" aria-label="本次提交仓库">
+                      <strong>仅提交当前仓库</strong>
+                      <span class="mono selectable ellipsis" title={root}>{root}</span>
+                      <small>{status.repository.branch ?? 'Detached HEAD'} · 不包含工作区其他仓库</small>
+                    </div>
+                    <div class="commit-header-row">
+                      <label for="commit-message">提交说明</label>
+                      <label class="commit-history-field">
+                        <span class="sr-only">提交说明历史</span>
+                        <select
+                          aria-label="提交说明历史"
+                          disabled={!!busy || !messageHistory.length}
+                          value=""
+                          onChange={(event) => {
+                            if (event.currentTarget.value) setMessage(event.currentTarget.value);
+                          }}
+                        >
+                          <option value="">选择历史说明</option>
+                          {messageHistory.map((item, index) => <option key={`${item}-${index}`} value={item}>{item}</option>)}
+                        </select>
+                      </label>
+                    </div>
+                    <div class="commit-helper-row">
+                      <button type="button" title="根据已暂存文件的变更类型和路径，使用本地规则生成提交说明摘要" disabled={!!busy || !stagedFiles.length} onClick={() => void generateCommitMessage()}>生成变更摘要</button>
+                      <button type="button" disabled={!!busy || !status.repository.head || !['none', 'rebase'].includes(status.repository.operation)} onClick={() => setShowAmend(true)}>Amend 最近提交…</button>
+                    </div>
                     <textarea
                       id="commit-message"
                       placeholder="提交说明"
@@ -1985,21 +2013,23 @@ export function App() {
                       <span class="spacer" />
                       <span>Ctrl+Enter</span>
                     </div>
-                    <button
-                      class="primary"
-                      disabled={!!busy || !stagedFiles.length || !message.trim() || !!conflicts.length}
-                      onClick={() => void commit(activeList)}
-                    >
-                      <Icon name="vcs/commit" />
-                      {activeList ? `提交 ${activeList.name}` : '提交暂存内容'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!!busy || !stagedFiles.length || !message.trim() || !!conflicts.length}
-                      onClick={() => void commit(activeList, true)}
-                    >
-                      提交并推送
-                    </button>
+                    <div class="commit-actions-row">
+                      <button
+                        class="primary"
+                        disabled={!!busy || !stagedFiles.length || !message.trim() || !!conflicts.length}
+                        onClick={() => void commit(activeList)}
+                      >
+                        <Icon name="vcs/commit" />
+                        {activeList ? `提交 ${activeList.name}` : '提交暂存内容'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!!busy || !stagedFiles.length || !message.trim() || !!conflicts.length}
+                        onClick={() => void commit(activeList, true)}
+                      >
+                        提交并推送
+                      </button>
+                    </div>
                   </div>
                 </section>
                 {mergePath === null ? <DiffView key={root} root={root} target={target} version={version} onSaved={() => void refresh(root)} /> : <div />}

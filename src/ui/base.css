@@ -8,13 +8,13 @@
 body.ij-dark {
   --bg: #2b2d30;            /* Gray2: panels */
   --bg-editor: #1e1f22;     /* Gray1: editor, frame */
-  --bg-input: #2b2d30;
+  --bg-input: #232528;
   --bg-hover: #393b40;      /* Gray3 */
-  --bg-row-hover: #2e3033;
+  --bg-row-hover: #2f3237;
   --bg-selection: #2e436e;  /* Blue2 */
   --bg-selection-inactive: #43454a; /* Gray4 */
   --bg-current-branch: #283044;
-  --bg-popup: #2b2d30;
+  --bg-popup: #313338;
   --bg-tooltip: #393b40;
   --bg-action-hover: #ffffff16;
   --bg-action-pressed: #ffffff26;
@@ -25,12 +25,12 @@ body.ij-dark {
   --border: #1e1f22;
   --border-subtle: #393b40;
   --border-control: #4e5157; /* Gray5 */
-  --border-popup: #43454a;
+  --border-popup: #45484f;
   --separator: #393b40;
   --fg: #dfe1e5;            /* Gray12 */
   --fg-strong: #ffffff;
-  --fg-secondary: #6f737a;  /* Gray7 */
-  --fg-info: #868a91;       /* Gray8 */
+  --fg-secondary: #868a91;
+  --fg-info: #9da0a8;
   --fg-disabled: #5a5d63;
   --fg-link: #548af7;
   --fg-error: #db5c5c;
@@ -41,7 +41,7 @@ body.ij-dark {
   --focus: #3574f0;
   --status-modified: #70aeff;
   --status-added: #73bd79;
-  --status-deleted: #6f737a;
+  --status-deleted: #8c9099;
   --status-unknown: #e88f89;
   --status-ignored: #d69a6b;
   --status-conflict: #de6a66;
@@ -49,14 +49,21 @@ body.ij-dark {
   --ref-head: #f5d273;
   --ref-local: #5fad65;
   --ref-remote: #b189f5;
-  --ref-tag: #868a91;
+  --ref-tag: #9da0a8;
   --diff-added: #73bd79;
   --diff-deleted: #de6a66;
+  --diff-insert-bg: rgba(79, 156, 73, 0.2);
+  --diff-delete-bg: rgba(222, 106, 102, 0.2);
+  --diff-modify-bg: rgba(86, 168, 245, 0.16);
+  --diff-insert-word: rgba(87, 179, 82, 0.36);
+  --diff-delete-word: rgba(222, 106, 102, 0.36);
+  --diff-active-bg: rgba(86, 168, 245, 0.14);
+  --diff-cursor: #56a8f5;
   --graph-saturation: 0.6;
   --graph-brightness: 0.6;
   --scrollbar: #ffffff26;
   --scrollbar-hover: #ffffff40;
-  --shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
   color-scheme: dark;
 }
 
@@ -64,7 +71,7 @@ body.ij-light {
   --bg: #f7f8fa;            /* Gray13 */
   --bg-editor: #ffffff;
   --bg-input: #ffffff;
-  --bg-hover: #dfe1e5;
+  --bg-hover: #e6e8ec;
   --bg-row-hover: #edf3ff;
   --bg-selection: #d4e2ff;  /* Blue11 */
   --bg-selection-inactive: #dfe1e5;
@@ -74,18 +81,18 @@ body.ij-light {
   --bg-action-hover: #dfe1e5;
   --bg-action-pressed: #c9ccd6;
   --bg-tag: #ebecf0;
-  --bg-banner-info: #f5f8fe;
+  --bg-banner-info: #edf3fe;
   --bg-banner-warning: #fffaeb;
-  --bg-banner-error: #fff7f7;
-  --border: #ebecf0;
-  --border-subtle: #ebecf0;
+  --bg-banner-error: #fff5f5;
+  --border: #dfe1e5;
+  --border-subtle: #e5e7ec;
   --border-control: #c9ccd6;
-  --border-popup: #dfe1e5;
-  --separator: #ebecf0;
-  --fg: #000000;
+  --border-popup: #d5d8e0;
+  --separator: #e5e7ec;
+  --fg: #1d1f24;
   --fg-strong: #000000;
-  --fg-secondary: #818594;
-  --fg-info: #6c707e;
+  --fg-secondary: #6c707e;
+  --fg-info: #5a5e6b;
   --fg-disabled: #a8adbd;
   --fg-link: #2e55a3;
   --fg-error: #db3b4b;
@@ -101,17 +108,24 @@ body.ij-light {
   --status-ignored: #8c4f00;
   --status-conflict: #de1b2e;
   --status-merged: #643cb8;
-  --ref-head: #ffaf0f;
-  --ref-local: #369650;
-  --ref-remote: #834dF0;
-  --ref-tag: #6c707e;
+  --ref-head: #c27803;
+  --ref-local: #1f7a38;
+  --ref-remote: #723ce0;
+  --ref-tag: #5a5e6b;
   --diff-added: #208a3c;
   --diff-deleted: #db3b4b;
+  --diff-insert-bg: rgba(32, 138, 60, 0.14);
+  --diff-delete-bg: rgba(219, 59, 75, 0.13);
+  --diff-modify-bg: rgba(53, 116, 240, 0.11);
+  --diff-insert-word: rgba(32, 138, 60, 0.28);
+  --diff-delete-word: rgba(219, 59, 75, 0.26);
+  --diff-active-bg: rgba(53, 116, 240, 0.1);
+  --diff-cursor: #3574f0;
   --graph-saturation: 0.6;
   --graph-brightness: 0.7;
   --scrollbar: #0000001f;
   --scrollbar-hover: #00000033;
-  --shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+  --shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
   color-scheme: light;
 }
 
@@ -127,10 +141,14 @@ body {
   overflow: hidden;
 }
 
+:root {
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', var(--vscode-editor-font-family), Menlo, Consolas, monospace;
+}
+
 body {
   background: var(--bg);
   color: var(--fg);
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, 'Noto Sans', sans-serif;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, 'Noto Sans', sans-serif;
   font-size: 13px;
   line-height: 16px;
   user-select: none;
@@ -143,7 +161,7 @@ body {
 }
 
 .mono {
-  font-family: 'JetBrains Mono', var(--vscode-editor-font-family), Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 a,

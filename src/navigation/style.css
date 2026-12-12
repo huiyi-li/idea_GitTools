@@ -10,10 +10,10 @@
 .navigation-error { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }
 .recovery-dialog { width: 760px; max-width: 90vw; max-height: 90vh; display: flex; flex-direction: column; }
 .recovery-scroll { overflow: auto; min-height: 80px; }
-.recovery-record { padding: 12px; margin-bottom: 10px; border: 1px solid var(--border); }
+.recovery-record { padding: 12px; margin-bottom: 10px; border: 1px solid var(--border-subtle); border-radius: 6px; }
 .recovery-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .recovery-create { padding-top: 12px; }
-.reflog-entry { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.reflog-entry { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border-subtle); }
 .reflog-entry > span:nth-child(2) { flex: 1; min-width: 160px; overflow-wrap: anywhere; }
-.navigation-operation-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
+.navigation-operation-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 16px; background: var(--bg-banner-info); border-bottom: 1px solid var(--border-subtle); }
 .commit-context-menu { position: fixed; z-index: 1200; min-width: 240px; }
