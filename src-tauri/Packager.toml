@@ -1,0 +1,32 @@
+name = "ideagittool-desktop"
+productName = "IdeaGitTool"
+version = "0.4.12"
+identifier = "com.ideagittool.desktop"
+description = "Lightweight standalone IdeaGitTool Git client"
+authors = ["IdeaGitTool contributors"]
+licenseFile = "../LICENSE"
+homepage = "https://github.com/huiyi-li/idea_GitTools"
+outDir = "target/release/packager"
+binariesDir = "target/release"
+formats = ["wix", "nsis"]
+
+icons = [
+  "icons/32x32.png",
+  "icons/128x128.png",
+  "icons/128x128@2x.png",
+  "icons/icon.ico",
+  "icons/icon.icns",
+]
+
+resources = [
+  "../LICENSE",
+  "../NOTICE",
+  "../licenses/UPSTREAM_LICENSE.txt",
+]
+
+[[binaries]]
+path = "ideagittool-desktop.exe"
+main = true
+
+[nsis]
+installMode = "both"

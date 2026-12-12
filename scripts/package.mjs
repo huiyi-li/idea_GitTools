@@ -1,27 +1,92 @@
-import { readFile, access } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const tauriDir = join(root, 'src-tauri');
+const packagerConfig = join(tauriDir, 'Packager.toml');
 const localKey = process.env.IDEAGITTOOL_SIGNING_KEY_PATH || join(homedir(), '.tauri/IdeaGitTool/updater.key');
-const env = { ...process.env };
-try {
-  if (!env.TAURI_SIGNING_PRIVATE_KEY) {
-    await access(localKey);
-    env.TAURI_SIGNING_PRIVATE_KEY = await readFile(localKey, 'utf8');
-    env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ??= '';
-    const publicKey = (await readFile(`${localKey}.pub`, 'utf8')).trim();
-    const config = JSON.parse(await readFile(join(root, 'src-tauri/tauri.conf.json'), 'utf8'));
-    if (publicKey !== config.plugins.updater.pubkey) throw new Error('本地签名公钥与应用配置不匹配');
-  }
-  const child = spawn(process.execPath, [join(root, 'node_modules/@tauri-apps/cli/tauri.js'), 'build', ...process.argv.slice(2)], {
-    cwd: root, env, stdio: 'inherit', windowsHide: true,
+
+function run(command, args, options = {}) {
+  return new Promise((resolvePromise, reject) => {
+    const isWinNpm = process.platform === 'win32' && (command === 'npm' || command === 'npx');
+    const finalCommand = isWinNpm ? (process.env.ComSpec || 'cmd.exe') : command;
+    const finalArgs = isWinNpm ? ['/d', '/s', '/c', `${command} ${args.join(' ')}`] : args;
+    const child = spawn(finalCommand, finalArgs, {
+      cwd: root,
+      stdio: 'inherit',
+      windowsHide: true,
+      ...options,
+    });
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      if (code === 0) resolvePromise();
+      else reject(new Error(`${command} ${args.join(' ')} exited with code ${code ?? 1}`));
+    });
   });
-  child.on('error', error => { console.error(`启动打包失败。${error.message}`); process.exitCode = 1; });
-  child.on('exit', code => { process.exitCode = code ?? 1; });
+}
+
+async function resolveSigningEnv(baseEnv) {
+  const env = { ...baseEnv };
+  if (env.CARGO_PACKAGER_SIGN_PRIVATE_KEY) return env;
+  if (env.TAURI_SIGNING_PRIVATE_KEY) {
+    env.CARGO_PACKAGER_SIGN_PRIVATE_KEY = env.TAURI_SIGNING_PRIVATE_KEY;
+    env.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD ??= env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '';
+    return env;
+  }
+  try {
+    await access(localKey);
+    const privateKey = await readFile(localKey, 'utf8');
+    const publicKey = (await readFile(`${localKey}.pub`, 'utf8')).trim();
+    const config = JSON.parse(await readFile(join(tauriDir, 'tauri.conf.json'), 'utf8'));
+    if (publicKey !== config.plugins?.updater?.pubkey) {
+      throw new Error('本地签名公钥与应用配置不匹配');
+    }
+    env.CARGO_PACKAGER_SIGN_PRIVATE_KEY = privateKey;
+    env.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD ??= env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '';
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+    console.log('未检测到更新签名密钥，将以无签名模式打包 MSI 与 EXE 安装包。');
+  }
+  return env;
+}
+
+try {
+  const extraArgs = process.argv.slice(2);
+  const env = await resolveSigningEnv(process.env);
+  const targetDir = env.CARGO_TARGET_DIR ? resolve(tauriDir, env.CARGO_TARGET_DIR) : join(tauriDir, 'target');
+  const binariesDir = join(targetDir, 'release');
+  const outDir = join(binariesDir, 'packager');
+
+  try {
+    await run('cargo', ['packager', '--version'], { stdio: 'ignore' });
+  } catch {
+    throw new Error('未检测到 cargo-packager，请先执行：cargo install cargo-packager --locked');
+  }
+
+  console.log('1/3 构建前端资源...');
+  await run('npm', ['run', 'build'], { env });
+
+  console.log('2/3 编译 Rust Release 二进制...');
+  await run('cargo', ['build', '--release', '--manifest-path', join(tauriDir, 'Cargo.toml')], { env });
+
+  console.log('3/3 使用 cargo-packager 一键打包 MSI 和 EXE 安装包...');
+  const hasFormatsArg = extraArgs.some((arg) => arg === '-f' || arg === '--formats' || arg.startsWith('--formats='));
+  const packagerArgs = [
+    'packager',
+    '--config',
+    packagerConfig,
+    '--binaries-dir',
+    binariesDir,
+    '--out-dir',
+    outDir,
+    ...(hasFormatsArg ? [] : ['--formats', 'wix,nsis']),
+    ...extraArgs,
+  ];
+  await run('cargo', packagerArgs, { cwd: tauriDir, env });
 } catch (error) {
-  console.error(`签名打包准备失败。${error.message}\n请恢复本机签名密钥，或配置 TAURI_SIGNING_PRIVATE_KEY 与 TAURI_SIGNING_PRIVATE_KEY_PASSWORD。详见 README。`);
+  console.error(`打包失败：${error.message}`);
   process.exitCode = 1;
 }
