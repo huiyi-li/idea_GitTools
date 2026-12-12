@@ -33,6 +33,8 @@ export function AppHeader({
   onRefresh,
   onOpenTerminal,
   onOpenGitConfig,
+  onOpenMaintenance,
+  onOpenShortcuts,
   onQuickCheckout,
   onCreateBranch,
 }: {
@@ -67,6 +69,8 @@ export function AppHeader({
   onRefresh: () => void;
   onOpenTerminal?: () => void;
   onOpenGitConfig?: () => void;
+  onOpenMaintenance?: () => void;
+  onOpenShortcuts?: () => void;
   onQuickCheckout?: (branchFull: string) => void;
   onCreateBranch?: () => void;
 }) {
@@ -191,6 +195,13 @@ export function AppHeader({
           <button onClick={onOpenDiagnostics}>Git 诊断</button>
           <button onClick={onOpenBisect}>Bisect</button>
           <button onClick={onOpenSubmodules}>Submodule 管理</button>
+          {onOpenMaintenance && <button onClick={onOpenMaintenance}>仓库清理、GC 与 LFS…</button>}
+          {onOpenShortcuts && (
+            <>
+              <hr />
+              <button onClick={onOpenShortcuts}>快捷键速查 · Ctrl+/</button>
+            </>
+          )}
         </ActionMenu>
         {onOpenTerminal && (
           <ToolButton

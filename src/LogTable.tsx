@@ -78,27 +78,31 @@ const CommitRow = memo(function CommitRow({
   row,
   width,
   selected,
+  multiSelected,
   formattedTime,
   onSelect,
   onContextMenu,
+  onRefContextMenu,
   onJump,
 }: {
   commit: Commit;
   row: GraphRow;
   width: number;
   selected: boolean;
+  multiSelected?: boolean;
   formattedTime: string;
-  onSelect: (commit: Commit) => void;
+  onSelect: (commit: Commit, event?: MouseEvent) => void;
   onContextMenu?: (commit: Commit, x: number, y: number) => void;
+  onRefContextMenu?: (refName: string, commit: Commit, x: number, y: number) => void;
   onJump: (hash: string) => void;
 }) {
   const isHead = commit.refs.some((ref) => ref === 'HEAD' || ref.startsWith('HEAD -> '));
   return (
     <div
       role="option"
-      aria-selected={selected}
-      class={`commit-row ${selected ? 'selected' : ''} ${commit.parents.length > 1 ? 'merge-commit' : ''}`}
-      onClick={() => onSelect(commit)}
+      aria-selected={selected || multiSelected}
+      class={`commit-row ${selected ? 'selected' : ''} ${multiSelected ? 'multi-selected' : ''} ${commit.parents.length > 1 ? 'merge-commit' : ''}`}
+      onClick={(event) => onSelect(commit, event)}
       onContextMenu={(event) => {
         if (onContextMenu) {
           event.preventDefault();
@@ -117,6 +121,14 @@ const CommitRow = memo(function CommitRow({
               <span
                 class={`ref-label ${isRemote ? 'remote' : ''} ${isTag ? 'tag' : ''} ${isHeadRef ? 'head' : ''}`}
                 key={ref}
+                title={`${ref}（右键可执行分支/标签快捷操作）`}
+                onContextMenu={(event) => {
+                  if (onRefContextMenu) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onRefContextMenu(ref, commit, event.clientX, event.clientY);
+                  }
+                }}
               >
                 {ref
                   .replace('HEAD -> ', '')
@@ -141,21 +153,37 @@ const CommitRow = memo(function CommitRow({
 export const LogTable = memo(function LogTable({
   commits,
   selected,
+  selectedHashes,
+  scrollToHash,
   onSelect,
+  onMultiSelect,
   onContextMenu,
+  onRefContextMenu,
 }: {
   commits: Commit[];
   selected: string | null;
+  selectedHashes?: string[];
+  scrollToHash?: { hash: string; nonce: number } | null;
   onSelect: (commit: Commit) => void;
+  onMultiSelect?: (hashes: string[]) => void;
   onContextMenu?: (commit: Commit, x: number, y: number) => void;
+  onRefContextMenu?: (refName: string, commit: Commit, x: number, y: number) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(720);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  const onMultiSelectRef = useRef(onMultiSelect);
+  onMultiSelectRef.current = onMultiSelect;
   const onContextMenuRef = useRef(onContextMenu);
   onContextMenuRef.current = onContextMenu;
+  const onRefContextMenuRef = useRef(onRefContextMenu);
+  onRefContextMenuRef.current = onRefContextMenu;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const selectedHashesRef = useRef(selectedHashes ?? []);
+  selectedHashesRef.current = selectedHashes ?? [];
 
   const { rows, width, formattedTimes, indexByHash, childByParent } = useMemo(() => {
     const graph = new GraphLayout();
@@ -223,13 +251,52 @@ export const LogTable = memo(function LogTable({
     }
   }, []);
 
-  const handleSelect = useCallback((commit: Commit) => {
-    onSelectRef.current(commit);
-  }, []);
+  const handleSelect = useCallback(
+    (commit: Commit, event?: MouseEvent) => {
+      if (onMultiSelectRef.current && event && (event.ctrlKey || event.metaKey)) {
+        const current = new Set(selectedHashesRef.current);
+        if (current.size === 0 && selectedRef.current) current.add(selectedRef.current);
+        if (current.has(commit.hash)) current.delete(commit.hash);
+        else current.add(commit.hash);
+        onMultiSelectRef.current([...current]);
+        onSelectRef.current(commit);
+        return;
+      }
+      if (onMultiSelectRef.current && event && event.shiftKey && selectedRef.current) {
+        const anchorIdx = indexByHash.get(selectedRef.current);
+        const targetIdx = indexByHash.get(commit.hash);
+        if (anchorIdx !== undefined && targetIdx !== undefined) {
+          const from = Math.min(anchorIdx, targetIdx);
+          const to = Math.max(anchorIdx, targetIdx);
+          onMultiSelectRef.current(commits.slice(from, to + 1).map((c) => c.hash));
+          onSelectRef.current(commit);
+          return;
+        }
+      }
+      if (selectedHashesRef.current.length) onMultiSelectRef.current?.([]);
+      onSelectRef.current(commit);
+    },
+    [commits, indexByHash],
+  );
 
   const handleContextMenu = useCallback((commit: Commit, x: number, y: number) => {
     onContextMenuRef.current?.(commit, x, y);
   }, []);
+
+  const handleRefContextMenu = useCallback(
+    (refName: string, commit: Commit, x: number, y: number) => {
+      onRefContextMenuRef.current?.(refName, commit, x, y);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!scrollToHash) return;
+    const idx = indexByHash.get(scrollToHash.hash);
+    if (idx !== undefined) {
+      ensureIndexVisible(idx);
+    }
+  }, [scrollToHash, indexByHash, ensureIndexVisible]);
 
   const handleJump = useCallback(
     (hash: string) => {
@@ -312,6 +379,7 @@ export const LogTable = memo(function LogTable({
       {topSpacer > 0 && <div style={{ height: `${topSpacer}px` }} aria-hidden="true" />}
       {commits.slice(startIndex, endIndex).map((commit, offset) => {
         const i = startIndex + offset;
+        const isMulti = selectedHashes?.includes(commit.hash) ?? false;
         return (
           <CommitRow
             key={commit.hash}
@@ -319,9 +387,11 @@ export const LogTable = memo(function LogTable({
             row={rows[i]}
             width={width}
             selected={selected === commit.hash}
+            multiSelected={isMulti}
             formattedTime={formattedTimes[i]}
             onSelect={handleSelect}
             onContextMenu={onContextMenu ? handleContextMenu : undefined}
+            onRefContextMenu={onRefContextMenu ? handleRefContextMenu : undefined}
             onJump={handleJump}
           />
         );

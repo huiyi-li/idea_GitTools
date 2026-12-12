@@ -80,6 +80,8 @@ const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ defa
 const BisectDialog = lazy(() => import('./BisectDialog').then((m) => ({ default: m.BisectDialog })));
 const SubmoduleDialog = lazy(() => import('./SubmoduleDialog').then((m) => ({ default: m.SubmoduleDialog })));
 const GitConfigDialog = lazy(() => import('./GitConfigDialog').then((m) => ({ default: m.GitConfigDialog })));
+const MaintenanceDialog = lazy(() => import('./MaintenanceDialog').then((m) => ({ default: m.MaintenanceDialog })));
+const ShortcutsDialog = lazy(() => import('./ShortcutsDialog').then((m) => ({ default: m.ShortcutsDialog })));
 type View = 'log' | 'changes';
 type Dialog = { kind: 'branch' | 'stash' | 'shelf'; value: string };
 interface RepositorySession {
@@ -231,7 +233,11 @@ const ChangeList = memo(function ChangeList({
         <button
           class="file-select"
           onClick={(event) => handleRowClick(event, change)}
-          onDblClick={() => { if (!busy) onOpen?.(change); }}
+          onDblClick={() => {
+            if (busy || change.conflict) return;
+            if (onOpen) onOpen(change);
+            else if (onStage) onStage([change], !!unstage);
+          }}
           onKeyDown={(event) => {
             if (onOpen && !busy && event.key === 'Enter') {
               event.preventDefault();
@@ -447,12 +453,32 @@ export function App() {
   const [showRecovery, setShowRecovery] = useState(false);
   const [liveOperation, setLiveOperation] = useState<OperationRecord | null>(null);
   const [commitContext, setCommitContext] = useState<{ commit: Commit; x: number; y: number } | null>(null);
+  const [refContext, setRefContext] = useState<{ refName: string; commit: Commit; x: number; y: number } | null>(null);
+  const [selectedCommits, setSelectedCommits] = useState<string[]>([]);
+  const [scrollToHash, setScrollToHash] = useState<{ hash: string; nonce: number } | null>(null);
+  const [jumpRefOpen, setJumpRefOpen] = useState(false);
+  const [jumpRefInput, setJumpRefInput] = useState('');
+  const [detailsFileFilter, setDetailsFileFilter] = useState('');
+  const [previewStash, setPreviewStash] = useState<{
+    stash: Status['stashes'][number];
+    files: Change[];
+    loading: boolean;
+  } | null>(null);
   const [comparisonBranch, setComparisonBranch] = useState<string | null>(null);
+  const [comparisonBase, setComparisonBase] = useState<string | undefined>(undefined);
   const [showConsole, setShowConsole] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [showGitConfig, setShowGitConfig] = useState(false);
+  const [showMaintenance, setShowMaintenance] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [commitNoVerify, setCommitNoVerify] = useState(false);
   const [commitSignoff, setCommitSignoff] = useState(false);
+  const [commitGpgSign, setCommitGpgSign] = useState(false);
+  const [commitInlineAmend, setCommitInlineAmend] = useState(false);
+  const [commitTemplate, setCommitTemplate] = useState('');
+  const [confirmUndoCommit, setConfirmUndoCommit] = useState(false);
+  const [stashIncludeUntracked, setStashIncludeUntracked] = useState(true);
+  const [stashKeepIndex, setStashKeepIndex] = useState(false);
   const [showBisect, setShowBisect] = useState(false);
   const [showSubmodules, setShowSubmodules] = useState(false);
   const [showUpdates, setShowUpdates] = useState(false);
@@ -1040,8 +1066,8 @@ export function App() {
     if (conflicts.length) return;
     const allStaged = status?.changes.filter(staged) ?? [];
     const selectedFiles = allStaged.filter((change) => pathMatchesList(change, list));
-    if (!selectedFiles.length) return;
-    const excluded = allStaged.filter((change) => !pathMatchesList(change, list));
+    if (!selectedFiles.length && !commitInlineAmend) return;
+    const excluded = commitInlineAmend ? [] : allStaged.filter((change) => !pathMatchesList(change, list));
     const partiallyStagedExcluded = excluded.filter(unstaged);
     if (partiallyStagedExcluded.length) {
       setError(
@@ -1049,7 +1075,7 @@ export function App() {
       );
       return;
     }
-    const success = await perform('提交', async () => {
+    const success = await perform(commitInlineAmend ? 'Amend 提交' : '提交', async () => {
       const excludedPaths = [...new Set(excluded.flatMap(changeListPath))];
       try {
         if (excludedPaths.length) await call('stage_paths', { root: path, paths: excludedPaths, unstage: true });
@@ -1058,6 +1084,8 @@ export function App() {
           message,
           ...(commitNoVerify ? { noVerify: true } : {}),
           ...(commitSignoff ? { signoff: true } : {}),
+          ...(commitGpgSign ? { gpgSign: true } : {}),
+          ...(commitInlineAmend ? { amend: true } : {}),
         });
         const nextMessages = [message.trim(), ...messageHistory.filter((item) => item !== message.trim())].slice(0, 30);
         setMessageHistory(nextMessages);
@@ -1067,6 +1095,7 @@ export function App() {
           // ignore storage quota errors after commit succeeds
         }
         setMessage('');
+        setCommitInlineAmend(false);
       } finally {
         if (excludedPaths.length) {
           await call('stage_paths', { root: path, paths: excludedPaths, unstage: false }).catch((e) =>
@@ -1077,6 +1106,99 @@ export function App() {
       }
     });
     if (success && pushAfter && activeRoot.current === path) setTransfer('push');
+  }
+
+  async function toggleInlineAmend(next: boolean) {
+    setCommitInlineAmend(next);
+    if (next && root && !message.trim()) {
+      try {
+        const lastMsg = await call<string>('last_commit_message', { root });
+        if (lastMsg && activeRoot.current === root && !messageRef.current.trim()) {
+          setMessage(lastMsg);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  async function undoLastCommit() {
+    if (!root) return;
+    setConfirmUndoCommit(false);
+    await perform('撤销上次提交', async () => {
+      const undone = await call<string>('undo_last_commit', { root });
+      setNotice(`已软撤销提交 ${undone.slice(0, 8)}，改动保留在暂存区`);
+      await refresh(root);
+    });
+  }
+
+  async function previewStashFiles(stash: Status['stashes'][number]) {
+    if (!root) return;
+    setPreviewStash({ stash, files: [], loading: true });
+    try {
+      const files = await call<Change[]>('stash_files', { root, hash: stash.hash });
+      if (activeRoot.current === root) {
+        setPreviewStash({ stash, files, loading: false });
+        if (files[0]) {
+          setDiffPreview(true);
+          setTarget({ path: files[0].path, oldPath: files[0].oldPath, revision: stash.hash });
+        }
+      }
+    } catch (e) {
+      if (activeRoot.current === root) {
+        setPreviewStash(null);
+        setError(String(e));
+      }
+    }
+  }
+
+  async function batchCherryPick(hashes: string[]) {
+    if (!root || !status?.repository.head || !status.repository.branch || !hashes.length) return;
+    // Order oldest-to-newest according to current page list (page.commits is newest-first)
+    const ordered = [...hashes].sort((a, b) => {
+      const idxA = page.commits.findIndex((c) => c.hash === a);
+      const idxB = page.commits.findIndex((c) => c.hash === b);
+      return idxB - idxA;
+    });
+    setSelectedCommits([]);
+    await perform(`批量 Cherry-pick (${ordered.length})`, async () => {
+      for (const hash of ordered) {
+        const currentStatus = await call<Status>('repository_status', { root });
+        if (!currentStatus.repository.head || !currentStatus.repository.branch) break;
+        const commitObj = page.commits.find((c) => c.hash === hash);
+        await call('start_history', {
+          request: {
+            action: 'cherry-pick',
+            target: hash,
+            targetHash: hash,
+            expectedHead: currentStatus.repository.head,
+            expectedBranch: currentStatus.repository.branch,
+            mergeMode: 'auto',
+            mainline: commitObj && commitObj.parents.length > 1 ? 1 : null,
+          },
+        });
+      }
+      setNotice(`已批量 Cherry-pick ${ordered.length} 个提交`);
+      await refresh(root, true);
+    });
+  }
+
+  function jumpToRefOrHash(raw: string) {
+    const q = raw.trim().toLowerCase();
+    if (!q) return;
+    const found = page.commits.find(
+      (c) =>
+        c.hash.toLowerCase().startsWith(q) ||
+        c.refs.some((r) => r.toLowerCase().includes(q)),
+    );
+    if (found) {
+      setSelected(found.hash);
+      setScrollToHash({ hash: found.hash, nonce: Date.now() });
+      setJumpRefOpen(false);
+      setJumpRefInput('');
+    } else {
+      setNotice(`当前已加载日志中未找到匹配 “${raw.trim()}” 的提交，可尝试搜索框筛选`);
+    }
   }
 
   async function generateCommitMessage() {
@@ -1426,6 +1548,44 @@ export function App() {
     return () => window.removeEventListener('focus', focus);
   }, [root]);
 
+  useEffect(() => {
+    setCommitTemplate('');
+    setCommitInlineAmend(false);
+    setConfirmUndoCommit(false);
+    setSelectedCommits([]);
+    setPreviewStash(null);
+    setDetailsFileFilter('');
+    if (!root) return;
+    let active = true;
+    void call<string>('read_commit_template', { root })
+      .then((tpl) => {
+        if (active && tpl.trim()) setCommitTemplate(tpl);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [root]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<{ paths?: string[] }>('tauri://drag-drop', (event) => {
+      if (disposed || gate.current) return;
+      const dropped = event.payload?.paths?.[0];
+      if (dropped) void openPath(dropped);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   const hasOtherModal = Boolean(
     showSettings ||
       showCommandPalette ||
@@ -1434,6 +1594,9 @@ export function App() {
       showRemotes ||
       showManager ||
       showDiagnostics ||
+      showGitConfig ||
+      showMaintenance ||
+      showShortcuts ||
       showBisect ||
       showSubmodules ||
       branchDialog ||
@@ -1466,7 +1629,7 @@ export function App() {
   }, [notice]);
 
   commitRef.current = () => {
-    if (busy || conflicts.length || !stagedFiles.length) return Promise.resolve();
+    if (busy || conflicts.length || (!stagedFiles.length && !commitInlineAmend)) return Promise.resolve();
     return commit(activeList);
   };
 
@@ -1474,6 +1637,37 @@ export function App() {
     const key = (event: KeyboardEvent) => {
       if (document.querySelector('[aria-modal="true"]')) return;
       if (showUpdates || hasOtherModal) return;
+      const targetTag = (event.target as HTMLElement | null)?.tagName;
+      const isTyping =
+        targetTag === 'INPUT' ||
+        targetTag === 'TEXTAREA' ||
+        targetTag === 'SELECT' ||
+        Boolean((event.target as HTMLElement | null)?.isContentEditable);
+      if ((event.ctrlKey || event.metaKey) && event.key === '/') {
+        event.preventDefault();
+        setShowShortcuts(true);
+        return;
+      }
+      if (!isTyping && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === '?') {
+        event.preventDefault();
+        setShowShortcuts(true);
+        return;
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === '1' && root) {
+        event.preventDefault();
+        changeView('log');
+        return;
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === '2' && root) {
+        event.preventDefault();
+        changeView('changes');
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'g' && view === 'log' && root) {
+        event.preventDefault();
+        setJumpRefOpen(true);
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key === ',') {
         event.preventDefault();
         setShowSettings(true);
@@ -1564,6 +1758,8 @@ export function App() {
       { id: 'recovery', label: '操作恢复与 Reflog', category: '历史', keywords: 'reflog recovery', icon: 'general/undo', disabled: !root || !!busy, run: () => setShowRecovery(true) },
       { id: 'ignore', label: '忽略规则 (.gitignore) 管理', category: '仓库', keywords: 'gitignore ignore', icon: 'toolwindows/commit', disabled: !root || !!busy, run: () => setIgnorePath('') },
       { id: 'diagnostics', label: 'Git 诊断信息', category: '诊断', keywords: 'diagnostics doctor', icon: 'general/settings', disabled: !root || !!busy, run: () => setShowDiagnostics(true) },
+      { id: 'maintenance', label: '仓库清理 (Clean)、远端修剪 (Prune)、GC 与 Git LFS', category: '仓库', keywords: 'clean prune gc lfs maintenance', icon: 'general/settings', disabled: !root || !!busy, run: () => setShowMaintenance(true) },
+      { id: 'shortcuts', label: '快捷键速查面板', category: '帮助', keywords: 'shortcuts keyboard keys 快捷键', shortcut: 'Ctrl+/', icon: 'general/search', run: () => setShowShortcuts(true) },
       { id: 'bisect', label: 'Git Bisect 二分排错', category: '诊断', keywords: 'bisect', icon: 'general/search', disabled: !root || !!busy, run: () => setShowBisect(true) },
       { id: 'submodules', label: 'Submodule 子模块管理', category: '仓库', keywords: 'submodule', icon: 'nodes/folder', disabled: !root || !!busy, run: () => setShowSubmodules(true) },
       ...(status?.branches
@@ -1604,10 +1800,19 @@ export function App() {
   }, [showCommandPalette, busy, root, openTabs, recent, status, target?.revision, selected]);
 
   const otherRecent = useMemo(() => recent.filter((path) => path !== root), [recent, root]);
-  const handleSelectCommit = useCallback((commit: Commit) => setSelected(commit.hash), []);
+  const handleSelectCommit = useCallback((commit: Commit) => {
+    setPreviewStash(null);
+    setSelected(commit.hash);
+  }, []);
   const handleCommitContextMenu = useCallback((commit: Commit, x: number, y: number) => {
     setSelected(commit.hash);
+    setRefContext(null);
     setCommitContext({ commit, x, y });
+  }, []);
+  const handleRefContextMenu = useCallback((refName: string, commit: Commit, x: number, y: number) => {
+    setSelected(commit.hash);
+    setCommitContext(null);
+    setRefContext({ refName, commit, x, y });
   }, []);
 
   function changeView(next: View) {
@@ -1691,6 +1896,8 @@ export function App() {
         onRefresh={() => void perform('刷新', () => refresh(undefined, false, true))}
         onOpenTerminal={() => void openTerminal()}
         onOpenGitConfig={() => setShowGitConfig(true)}
+        onOpenMaintenance={() => setShowMaintenance(true)}
+        onOpenShortcuts={() => setShowShortcuts(true)}
         onQuickCheckout={(branchFull) => void previewNavigation(branchFull)}
         onCreateBranch={() => {
           if (status?.repository.head) void previewNavigation('HEAD', 'checkout', true);
@@ -1837,9 +2044,18 @@ export function App() {
                     action: 'drop', hash: stash.hash, reference: stash.reference,
                     message: '', keepIndex: false, includeUntracked: false, paths: [],
                   } }, '删除储藏')}
+                  onPreviewStash={(stash) => void previewStashFiles(stash)}
+                  selectedStashHash={previewStash?.stash.hash ?? null}
                   onManageStash={(stash) => openManager('stashes', stash)}
                   onManageTags={() => openManager('tags')}
                   onManageRemotes={() => setShowRemotes(true)}
+                  onPruneRemote={(remoteName) =>
+                    void perform(`修剪远端 ${remoteName}`, async () => {
+                      const msg = await call<string>('remote_prune', { root, remote: remoteName });
+                      setNotice(msg);
+                      await refresh(root);
+                    })
+                  }
                   onCopyText={(text, label) => void copyText(text, label)}
                   onOpen={(path) => void openPath(path)}
                   onAction={branchAction}
@@ -1889,7 +2105,82 @@ export function App() {
                         <button aria-expanded={showLogFilters} onClick={() => setShowLogFilters(!showLogFilters)}>
                           高级筛选{Object.entries(logFilters).some(([key, value]) => key === 'merge' ? value !== 'all' : key !== 'contentRegex' && Boolean(value)) ? ' · 已启用' : ''}
                         </button>
+                        <button
+                          type="button"
+                          disabled={!status.repository.head}
+                          title="定位并选中当前 HEAD 提交"
+                          onClick={() => {
+                            if (status.repository.head) {
+                              setSelected(status.repository.head);
+                              setScrollToHash({ hash: status.repository.head, nonce: Date.now() });
+                            }
+                          }}
+                        >
+                          定位 HEAD
+                        </button>
+                        <button
+                          type="button"
+                          title="按 Hash / 分支 / 标签快速跳转 · Ctrl+G"
+                          onClick={() => setJumpRefOpen((v) => !v)}
+                        >
+                          跳转
+                        </button>
                       </div>
+                      {jumpRefOpen && (
+                        <form
+                          class="batch-selection-bar log-jump-bar"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            jumpToRefOrHash(jumpRefInput);
+                          }}
+                        >
+                          <input
+                            autoFocus
+                            type="text"
+                            value={jumpRefInput}
+                            placeholder="输入提交 Hash 前缀、分支名或标签名回车跳转…"
+                            onInput={(e) => setJumpRefInput(e.currentTarget.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') setJumpRefOpen(false);
+                            }}
+                          />
+                          <button type="submit" disabled={!jumpRefInput.trim()}>定位</button>
+                          <button type="button" onClick={() => setJumpRefOpen(false)}>关闭</button>
+                        </form>
+                      )}
+                      {selectedCommits.length >= 2 && (
+                        <div class="batch-selection-bar">
+                          <span>已多选 {selectedCommits.length} 个提交</span>
+                          {selectedCommits.length === 2 && (
+                            <button
+                              type="button"
+                              disabled={!!busy}
+                              onClick={() => {
+                                const [h1, h2] = selectedCommits;
+                                const i1 = page.commits.findIndex((c) => c.hash === h1);
+                                const i2 = page.commits.findIndex((c) => c.hash === h2);
+                                // Older commit as base, newer commit as target
+                                const baseHash = i1 > i2 ? h1 : h2;
+                                const targetHash = i1 > i2 ? h2 : h1;
+                                setComparisonBase(baseHash);
+                                setComparisonBranch(targetHash);
+                              }}
+                            >
+                              对比这 2 个提交
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={historyDisabled}
+                            title={status.changes.length ? '请先提交或储藏当前工作区更改' : '按时间顺序批量 Cherry-pick 所选提交'}
+                            onClick={() => void batchCherryPick(selectedCommits)}
+                          >
+                            批量 Cherry-pick ({selectedCommits.length})
+                          </button>
+                          <span class="spacer" />
+                          <button type="button" onClick={() => setSelectedCommits([])}>清除选择</button>
+                        </div>
+                      )}
                       {showLogFilters && <LogFilterPanel key={root} root={root} filters={logFilters} search={searchInput} branch={branch}
                         onApply={(filters, text, branch) => {
                           setLogFilters(filters);
@@ -1904,8 +2195,12 @@ export function App() {
                         <LogTable
                           commits={page.commits}
                           selected={selected}
+                          selectedHashes={selectedCommits}
+                          scrollToHash={scrollToHash}
                           onSelect={handleSelectCommit}
+                          onMultiSelect={setSelectedCommits}
                           onContextMenu={handleCommitContextMenu}
+                          onRefContextMenu={handleRefContextMenu}
                         />
                       )}
                       <div class="pagination">
@@ -2007,12 +2302,113 @@ export function App() {
                         </button>
                       </ActionMenu>
                     </div>
-                    {loadingDetails ? (
+                    {previewStash ? (
+                      <>
+                        <div class="batch-selection-bar stash-preview-bar">
+                          <span class="ellipsis" title={previewStash.stash.message}>
+                            储藏预览：{previewStash.stash.reference} · {previewStash.stash.message}
+                          </span>
+                          <span class="spacer" />
+                          <button
+                            type="button"
+                            disabled={!!busy}
+                            onClick={() =>
+                              void mutate(
+                                'edit_stash',
+                                {
+                                  expected: status.stashes,
+                                  request: {
+                                    action: 'apply',
+                                    hash: previewStash.stash.hash,
+                                    reference: previewStash.stash.reference,
+                                    message: '',
+                                    keepIndex: false,
+                                    includeUntracked: false,
+                                    paths: [],
+                                  },
+                                },
+                                '应用储藏',
+                                true,
+                              )
+                            }
+                          >
+                            应用
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!!busy}
+                            onClick={() =>
+                              void mutate(
+                                'edit_stash',
+                                {
+                                  expected: status.stashes,
+                                  request: {
+                                    action: 'pop',
+                                    hash: previewStash.stash.hash,
+                                    reference: previewStash.stash.reference,
+                                    message: '',
+                                    keepIndex: false,
+                                    includeUntracked: false,
+                                    paths: [],
+                                  },
+                                },
+                                '弹出储藏',
+                                true,
+                              ).then((ok) => {
+                                if (ok) setPreviewStash(null);
+                              })
+                            }
+                          >
+                            弹出
+                          </button>
+                          <button type="button" onClick={() => setPreviewStash(null)}>返回提交</button>
+                        </div>
+                        {previewStash.loading ? (
+                          <div class="empty">正在读取储藏文件…</div>
+                        ) : (
+                          <ChangeList
+                            changes={previewStash.files}
+                            selected={target?.path}
+                            groupByDir={groupFilesByDir}
+                            busy={!!busy}
+                            onCopyPath={(path) => void copyText(path, '文件路径')}
+                            onSelect={(change) => {
+                              setDiffPreview(true);
+                              setTarget({
+                                path: change.path,
+                                oldPath: change.oldPath,
+                                revision: previewStash.stash.hash,
+                              });
+                            }}
+                          />
+                        )}
+                      </>
+                    ) : loadingDetails ? (
                       <div class="empty">正在读取…</div>
                     ) : details ? (
                       <>
+                        {details.changes.length > 5 && (
+                          <div class="details-file-search">
+                            <input
+                              type="text"
+                              value={detailsFileFilter}
+                              placeholder={`筛选 ${details.changes.length} 个变更文件…`}
+                              aria-label="筛选提交变更文件"
+                              onInput={(e) => setDetailsFileFilter(e.currentTarget.value)}
+                            />
+                            {detailsFileFilter && (
+                              <button type="button" onClick={() => setDetailsFileFilter('')}>×</button>
+                            )}
+                          </div>
+                        )}
                         <ChangeList
-                          changes={details.changes}
+                          changes={
+                            detailsFileFilter.trim()
+                              ? details.changes.filter((c) =>
+                                  c.path.toLowerCase().includes(detailsFileFilter.trim().toLowerCase()),
+                                )
+                              : details.changes
+                          }
                           selected={target?.path}
                           groupByDir={groupFilesByDir}
                           busy={!!busy}
@@ -2033,6 +2429,30 @@ export function App() {
                           <div class="commit-detail-heading">
                             <Icon name="vcs/commit" />
                             <span class="mono">{details.commit.hash.slice(0, 8)}</span>
+                            {details.signatureStatus && details.signatureStatus !== 'N' && (
+                              <span
+                                class={
+                                  'signature-badge ' +
+                                  (details.signatureStatus === 'G'
+                                    ? 'sig-good'
+                                    : details.signatureStatus === 'U'
+                                      ? 'sig-untrusted'
+                                      : 'sig-bad')
+                                }
+                                title={details.signatureSigner || `签名状态：${details.signatureStatus}`}
+                              >
+                                {details.signatureStatus === 'G'
+                                  ? '✓ 已验证签名'
+                                  : details.signatureStatus === 'U'
+                                    ? '✓ 有效签名'
+                                    : details.signatureStatus === 'X' ||
+                                        details.signatureStatus === 'Y' ||
+                                        details.signatureStatus === 'R'
+                                      ? '⚠ 签名过期/吊销'
+                                      : '✕ 签名未通过'}
+                                {details.signatureSigner ? ` · ${details.signatureSigner}` : ''}
+                              </span>
+                            )}
                           </div>
                           <strong>{details.commit.subject}</strong>
                           <p class="commit-body">{details.body}</p>
@@ -2224,7 +2644,26 @@ export function App() {
                     </div>
                     <div class="commit-helper-row">
                       <button type="button" title="根据已暂存文件的变更类型和路径，使用本地规则生成提交说明摘要" disabled={!!busy || !stagedFiles.length} onClick={() => void generateCommitMessage()}>生成变更摘要</button>
+                      {commitTemplate && (
+                        <button type="button" title="从仓库 commit.template 载入提交模板" disabled={!!busy} onClick={() => setMessage(commitTemplate)}>载入模板</button>
+                      )}
                       <button type="button" disabled={!!busy || !status.repository.head || !['none', 'rebase'].includes(status.repository.operation)} onClick={() => setShowAmend(true)}>Amend 最近提交…</button>
+                      {status.repository.head && status.repository.operation === 'none' &&
+                        (confirmUndoCommit ? (
+                          <>
+                            <button type="button" class="danger" disabled={!!busy} onClick={() => void undoLastCommit()}>确认撤销</button>
+                            <button type="button" disabled={!!busy} onClick={() => setConfirmUndoCommit(false)}>取消</button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            title="软撤销最近一次提交 (git reset --soft HEAD~1)，改动保留在暂存区"
+                            disabled={!!busy}
+                            onClick={() => setConfirmUndoCommit(true)}
+                          >
+                            撤销上次提交
+                          </button>
+                        ))}
                     </div>
                     <textarea
                       id="commit-message"
@@ -2234,6 +2673,15 @@ export function App() {
                       onInput={(event) => setMessage(event.currentTarget.value)}
                     />
                     <div class="commit-options-row">
+                      <label title="直接修正最近一次提交（可仅改说明，或合并当前暂存内容）">
+                        <input
+                          type="checkbox"
+                          checked={commitInlineAmend}
+                          disabled={!!busy || !status.repository.head || !['none', 'rebase'].includes(status.repository.operation)}
+                          onChange={(e) => void toggleInlineAmend(e.currentTarget.checked)}
+                        />
+                        Amend
+                      </label>
                       <label title="跳过 pre-commit / commit-msg 钩子 (--no-verify)">
                         <input
                           type="checkbox"
@@ -2252,24 +2700,40 @@ export function App() {
                         />
                         Signed-off-by
                       </label>
+                      <label title="使用 GPG 或 SSH 密钥对本次提交签名 (-S)">
+                        <input
+                          type="checkbox"
+                          checked={commitGpgSign}
+                          disabled={!!busy}
+                          onChange={(e) => setCommitGpgSign(e.currentTarget.checked)}
+                        />
+                        签名 (-S)
+                      </label>
                     </div>
                     <div class="commit-summary">
                       {stagedFiles.length} 个暂存文件{activeList ? ` · ${activeList.name}` : ''}
+                      {commitInlineAmend ? ' · Amend' : ''}
                       <span class="spacer" />
+                      {(() => {
+                        const firstLen = (message.split(/\r?\n/, 1)[0] ?? '').length;
+                        if (!firstLen) return null;
+                        const cls = firstLen > 72 ? 'subject-len over' : firstLen > 50 ? 'subject-len warn' : 'subject-len';
+                        return <span class={cls} title="建议首行标题不超过 50 字符（上限 72 字符）">首行 {firstLen}/72</span>;
+                      })()}
                       <span>Ctrl+Enter</span>
                     </div>
                     <div class="commit-actions-row">
                       <button
                         class="primary"
-                        disabled={!!busy || !stagedFiles.length || !message.trim() || !!conflicts.length}
+                        disabled={!!busy || (!stagedFiles.length && !commitInlineAmend) || !message.trim() || !!conflicts.length}
                         onClick={() => void commit(activeList)}
                       >
                         <Icon name="vcs/commit" />
-                        {activeList ? `提交 ${activeList.name}` : '提交暂存内容'}
+                        {commitInlineAmend ? 'Amend 提交' : activeList ? `提交 ${activeList.name}` : '提交暂存内容'}
                       </button>
                       <button
                         type="button"
-                        disabled={!!busy || !stagedFiles.length || !message.trim() || !!conflicts.length}
+                        disabled={!!busy || (!stagedFiles.length && !commitInlineAmend) || !message.trim() || !!conflicts.length}
                         onClick={() => void commit(activeList, true)}
                       >
                         提交并推送
@@ -2350,6 +2814,16 @@ export function App() {
       {showRemotes && root && <RemoteDialog key={root} root={root} onClose={() => setShowRemotes(false)} onChanged={() => refresh(root)} />}
       {showDiagnostics && root && <DiagnosticsDialog key={root} root={root} onClose={() => setShowDiagnostics(false)} />}
       {showGitConfig && root && <GitConfigDialog key={root} root={root} onClose={() => setShowGitConfig(false)} />}
+      {showMaintenance && root && (
+        <MaintenanceDialog
+          key={root}
+          root={root}
+          remotes={status?.remotes ?? []}
+          onClose={() => setShowMaintenance(false)}
+          onChanged={() => refresh(root)}
+        />
+      )}
+      {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
       {showBisect && root && <BisectDialog key={root} root={root} onClose={() => setShowBisect(false)} onChanged={() => refresh(root, true)} />}
       {showSubmodules && root && <SubmoduleDialog key={root} root={root} onClose={() => setShowSubmodules(false)} onChanged={() => refresh(root, true)} />}
       {showManager && root && <RepositoryManager key={`${root}-${managerTab}-${managerStash?.reference ?? ''}-${managerStash?.hash ?? ''}-${managerRevision}`} root={root}
@@ -2489,9 +2963,104 @@ export function App() {
         onBranch={(hash, name) => mutate('create_recovery_branch', { hash, name }, '创建恢复分支')}
         onCheckout={(hash) => void previewNavigation(hash)} />}
       {comparisonBranch !== null && (
-        <CompareView root={root} branch={comparisonBranch} onClose={() => setComparisonBranch(null)} />
+        <CompareView
+          root={root}
+          branch={comparisonBranch}
+          base={comparisonBase}
+          onClose={() => {
+            setComparisonBranch(null);
+            setComparisonBase(undefined);
+          }}
+        />
       )}
       </Suspense>
+
+      {refContext && status && (
+        <div class="context-backdrop" onClick={() => setRefContext(null)} onContextMenu={(e) => { e.preventDefault(); setRefContext(null); }}>
+          <div
+            class="menu-popover context-menu"
+            role="menu"
+            style={{ left: `${Math.min(refContext.x, Math.max(8, window.innerWidth - 220))}px`, top: `${Math.min(refContext.y, Math.max(8, window.innerHeight - 220))}px` }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {(() => {
+              const raw = refContext.refName;
+              const isTag = raw.startsWith('tag: ');
+              const clean = raw
+                .replace('HEAD -> ', '')
+                .replace('tag: refs/tags/', '')
+                .replace('tag: ', '')
+                .replace(/^refs\/(heads|remotes|tags)\//, '');
+              const matchedBranch = !isTag
+                ? status.branches.find((b) => b.name === clean || b.full === raw.replace('HEAD -> ', ''))
+                : undefined;
+              const targetRef = isTag ? `refs/tags/${clean}` : matchedBranch?.full ?? clean;
+              return (
+                <>
+                  <div class="menu-caption">{isTag ? `标签 ${clean}` : `分支 ${clean}`}</div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBranch(targetRef);
+                      setOffset(0);
+                      setRefContext(null);
+                    }}
+                  >
+                    仅筛选此引用日志
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!!busy || status.repository.operation !== 'none' || matchedBranch?.current}
+                    onClick={() => {
+                      setRefContext(null);
+                      void previewNavigation(targetRef);
+                    }}
+                  >
+                    签出 {clean}…
+                  </button>
+                  {matchedBranch && !matchedBranch.current && (
+                    <button
+                      type="button"
+                      disabled={historyDisabled}
+                      onClick={() => {
+                        setRefContext(null);
+                        branchAction(matchedBranch, 'merge');
+                      }}
+                    >
+                      合并 {clean} 到当前分支…
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void copyText(clean, isTag ? '标签名' : '分支名');
+                      setRefContext(null);
+                    }}
+                  >
+                    复制名称
+                  </button>
+                  {matchedBranch && !matchedBranch.current && (
+                    <>
+                      <hr />
+                      <button
+                        type="button"
+                        class="menu-item-danger"
+                        disabled={!!busy || status.repository.operation !== 'none'}
+                        onClick={() => {
+                          setRefContext(null);
+                          setBranchDialog({ branch: matchedBranch, action: 'delete' });
+                        }}
+                      >
+                        删除分支…
+                      </button>
+                    </>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
 
       {(newChangeListDialog || changeListTarget) && (
         <Modal title={changeListTarget ? '移动到 Changelist' : '新建 Changelist'} busy={!!busy} onClose={() => { setNewChangeListDialog(false); setChangeListTarget(null); }}>
@@ -2539,13 +3108,34 @@ export function App() {
           <form
             onSubmit={(event) => {
               event.preventDefault();
+              const useCustomStash =
+                dialog.kind === 'stash' && status && (!stashIncludeUntracked || stashKeepIndex);
               void mutate(
-                dialog.kind === 'branch' ? 'create_branch' : dialog.kind === 'shelf' ? 'shelf_save' : 'save_stash',
+                dialog.kind === 'branch'
+                  ? 'create_branch'
+                  : dialog.kind === 'shelf'
+                    ? 'shelf_save'
+                    : useCustomStash
+                      ? 'edit_stash'
+                      : 'save_stash',
                 dialog.kind === 'branch'
                   ? { name: dialog.value }
                   : dialog.kind === 'shelf'
                     ? { name: dialog.value, paths: [], rollback: true }
-                    : { message: dialog.value },
+                    : useCustomStash
+                      ? {
+                          expected: status.stashes,
+                          request: {
+                            action: 'save',
+                            hash: '',
+                            reference: '',
+                            message: dialog.value,
+                            keepIndex: stashKeepIndex,
+                            includeUntracked: stashIncludeUntracked,
+                            paths: [],
+                          },
+                        }
+                      : { message: dialog.value },
                 dialog.kind === 'branch' ? '创建分支' : dialog.kind === 'shelf' ? '保存 Shelf' : '保存 Stash',
               ).then((success) => {
                 if (success) setDialog(null);
@@ -2562,11 +3152,37 @@ export function App() {
                 onInput={(e) => setDialog({ ...dialog, value: e.currentTarget.value })}
               />
             </label>
+            {dialog.kind === 'stash' && (
+              <div class="commit-options-row">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={stashIncludeUntracked}
+                    disabled={!!busy}
+                    onChange={(e) => setStashIncludeUntracked(e.currentTarget.checked)}
+                  />
+                  包含未跟踪文件 (-u)
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={stashKeepIndex}
+                    disabled={!!busy}
+                    onChange={(e) => setStashKeepIndex(e.currentTarget.checked)}
+                  />
+                  保留已暂存内容 (--keep-index)
+                </label>
+              </div>
+            )}
             {dialog.kind !== 'branch' && (
               <p class="muted">
                 {dialog.kind === 'shelf'
                   ? '以独立 Patch 形式保存在本仓库 Shelf 目录（包含未跟踪文件），不混入 Git Stash 栈。'
-                  : '包含未跟踪文件，保存后清理工作区。'}
+                  : stashKeepIndex
+                    ? '仅储藏未暂存修改，保留当前暂存区内容。'
+                    : stashIncludeUntracked
+                      ? '包含未跟踪文件，保存后清理工作区。'
+                      : '仅储藏已跟踪文件的修改，保留未跟踪文件。'}
               </p>
             )}
             {error && <p class="error-text">{error}</p>}

@@ -103,6 +103,29 @@ export interface Details {
   commit: Commit;
   body: string;
   changes: Change[];
+  signatureStatus?: string;
+  signatureSigner?: string;
+}
+
+export interface ImageDiff {
+  mime: string;
+  beforeDataUrl: string | null;
+  afterDataUrl: string | null;
+  beforeBytes: number;
+  afterBytes: number;
+}
+
+export interface CleanEntry {
+  path: string;
+  ignored: boolean;
+  directory: boolean;
+}
+
+export interface LfsStatus {
+  available: boolean;
+  version: string;
+  trackedPatterns: string[];
+  files: string[];
 }
 
 export interface DiffTarget {
@@ -145,6 +168,7 @@ export interface FileDiff {
   canLoad?: boolean;
   large?: boolean;
   reason?: string;
+  image?: ImageDiff;
 }
 
 export interface LocalHistoryEntry {

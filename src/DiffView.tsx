@@ -20,6 +20,8 @@ import {
   previewCursorSupport,
   type CursorPositionInfo,
 } from './ui/diff-highlights';
+import { ImageDiffView } from './ui/ImageDiffView';
+import { InlineHunkDiff, renderHighlightedText } from './ui/InlineHunkDiff';
 
 class BlameWidget extends WidgetType {
   constructor(private readonly line: BlameLine) { super(); }
@@ -63,8 +65,13 @@ interface UnifiedRow {
   oldLine?: number;
   newLine?: number;
   text: string;
+  pairText?: string;
   changeIndex?: number;
 }
+
+type UnifiedDisplayItem =
+  | { type: 'row'; row: UnifiedRow; rowIndex: number }
+  | { type: 'fold'; id: string; count: number; startIdx: number; endIdx: number };
 
 function buildUnifiedRows(
   beforeLines: string[],
@@ -86,12 +93,17 @@ function buildUnifiedRows(
       line0++;
       line1++;
     }
+    const pairCount =
+      change.deleted > 0 && change.inserted > 0 && change.deleted <= 40 && change.inserted <= 40
+        ? Math.min(change.deleted, change.inserted)
+        : 0;
     let marked = false;
     for (let i = 0; i < change.deleted; i++) {
       rows.push({
         kind: 'delete',
         oldLine: change.line0 + i + 1,
         text: beforeLines[change.line0 + i] ?? '',
+        pairText: i < pairCount ? (afterLines[change.line1 + i] ?? '') : undefined,
         changeIndex: !marked ? idx : undefined,
       });
       marked = true;
@@ -101,6 +113,7 @@ function buildUnifiedRows(
         kind: 'insert',
         newLine: change.line1 + i + 1,
         text: afterLines[change.line1 + i] ?? '',
+        pairText: i < pairCount ? (beforeLines[change.line0 + i] ?? '') : undefined,
         changeIndex: !marked ? idx : undefined,
       });
       marked = true;
@@ -127,6 +140,51 @@ function buildUnifiedRows(
     line1++;
   }
   return rows;
+}
+
+function foldUnifiedRows(
+  rows: UnifiedRow[],
+  foldEnabled: boolean,
+  expanded: Set<string>,
+): UnifiedDisplayItem[] {
+  if (!foldEnabled || rows.length < 12) {
+    return rows.map((row, rowIndex) => ({ type: 'row', row, rowIndex }));
+  }
+  const CONTEXT = 3;
+  const keep = new Uint8Array(rows.length);
+  let hasChange = false;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].kind !== 'context') {
+      hasChange = true;
+      const from = Math.max(0, i - CONTEXT);
+      const to = Math.min(rows.length - 1, i + CONTEXT);
+      for (let j = from; j <= to; j++) keep[j] = 1;
+    }
+  }
+  if (!hasChange) {
+    return rows.map((row, rowIndex) => ({ type: 'row', row, rowIndex }));
+  }
+  const items: UnifiedDisplayItem[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    if (keep[i]) {
+      items.push({ type: 'row', row: rows[i], rowIndex: i });
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < rows.length && !keep[i]) i++;
+    const count = i - start;
+    const id = `${start}-${i}`;
+    if (count <= 3 || expanded.has(id)) {
+      for (let j = start; j < i; j++) {
+        items.push({ type: 'row', row: rows[j], rowIndex: j });
+      }
+    } else {
+      items.push({ type: 'fold', id, count, startIdx: start, endIdx: i });
+    }
+  }
+  return items;
 }
 
 function buildRanges(
@@ -167,6 +225,7 @@ export function DiffEditors({
   canEdit,
   onSave,
   onDirtyChange,
+  hunkContext,
 }: {
   data: PreparedDiff;
   path?: string;
@@ -178,6 +237,7 @@ export function DiffEditors({
   canEdit?: boolean;
   onSave?: (content: string) => Promise<boolean>;
   onDirtyChange?: (dirty: boolean) => void;
+  hunkContext?: { root: string; path: string; area: 'staged' | 'unstaged'; version: number; onMutated?: () => void };
 }) {
   const selection = useRef(onLineSelect);
   const inlineBlame = showBlame === true;
@@ -185,9 +245,17 @@ export function DiffEditors({
   const left = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLDivElement>(null);
   const unifiedRef = useRef<HTMLDivElement>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
   const [sync, setSync] = useSetting('diffSyncScroll');
   const [ignoreWhitespace, setIgnoreWhitespace] = useSetting('diffIgnoreWhitespace');
+  const [foldContext, setFoldContext] = useSetting('diffFoldContext');
   const [viewMode, setViewMode] = useSetting('diffViewMode');
+  const [inlineHunks, setInlineHunks] = useState(false);
+  const [expandedFolds, setExpandedFolds] = useState<Set<string>>(() => new Set());
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [findIndex, setFindIndex] = useState(0);
   const [minimap, setMinimap] = useMinimapPreference();
   const [editing, setEditing] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -226,6 +294,87 @@ export function DiffEditors({
     () => (viewMode === 'unified' ? buildUnifiedRows(beforeLinesMemo, afterLinesMemo, effectiveChanges) : []),
     [viewMode, beforeLinesMemo, afterLinesMemo, effectiveChanges],
   );
+  const unifiedDisplay = useMemo(
+    () => foldUnifiedRows(unifiedRows, foldContext, expandedFolds),
+    [unifiedRows, foldContext, expandedFolds],
+  );
+  const showInlineHunks = Boolean(viewMode === 'unified' && hunkContext && inlineHunks);
+  const findMatches = useMemo(() => {
+    if (!findOpen || !findQuery) return [] as { pane: 'left' | 'right' | 'unified'; from: number; to: number; rowIndex?: number }[];
+    const needle = findCaseSensitive ? findQuery : findQuery.toLowerCase();
+    if (!needle) return [];
+    const results: { pane: 'left' | 'right' | 'unified'; from: number; to: number; rowIndex?: number }[] = [];
+    if (viewMode === 'unified') {
+      for (let i = 0; i < unifiedRows.length && results.length < 2000; i++) {
+        const hay = findCaseSensitive ? unifiedRows[i].text : unifiedRows[i].text.toLowerCase();
+        if (hay.includes(needle)) {
+          results.push({ pane: 'unified', from: 0, to: 0, rowIndex: i });
+        }
+      }
+      return results;
+    }
+    const scanText = (pane: 'left' | 'right', text: string) => {
+      const hay = findCaseSensitive ? text : text.toLowerCase();
+      let pos = 0;
+      while (results.length < 2000) {
+        const found = hay.indexOf(needle, pos);
+        if (found === -1) break;
+        results.push({ pane, from: found, to: found + needle.length });
+        pos = found + Math.max(1, needle.length);
+      }
+    };
+    scanText('right', data.after);
+    if (!results.length) scanText('left', data.before);
+    return results;
+  }, [findOpen, findQuery, findCaseSensitive, viewMode, unifiedRows, data.after, data.before]);
+
+  function openFindBar() {
+    setFindOpen(true);
+    setTimeout(() => findInputRef.current?.focus(), 0);
+  }
+
+  function jumpToFindMatch(nextIdx: number) {
+    if (!findMatches.length) return;
+    const wrapped = ((nextIdx % findMatches.length) + findMatches.length) % findMatches.length;
+    setFindIndex(wrapped);
+    const match = findMatches[wrapped];
+    if (match.pane === 'unified') {
+      if (foldContext && match.rowIndex !== undefined) {
+        // Ensure any fold containing this match is expanded
+        for (const item of unifiedDisplay) {
+          if (item.type === 'fold' && match.rowIndex >= item.startIdx && match.rowIndex < item.endIdx) {
+            setExpandedFolds((prev) => new Set(prev).add(item.id));
+            break;
+          }
+        }
+      }
+      setTimeout(() => {
+        const el = unifiedRef.current?.querySelector(`[data-unified-row="${match.rowIndex}"]`);
+        if (el && 'scrollIntoView' in el) (el as HTMLElement).scrollIntoView({ block: 'center' });
+      }, 0);
+      return;
+    }
+    const targetView = match.pane === 'right' ? views.current[1] : views.current[0];
+    if (!targetView) return;
+    const docLen = targetView.state.doc.length;
+    const from = Math.min(match.from, docLen);
+    const to = Math.min(match.to, docLen);
+    targetView.dispatch({
+      selection: { anchor: from, head: to },
+      effects: EditorView.scrollIntoView(from, { y: 'center' }),
+    });
+  }
+
+  useEffect(() => {
+    setFindIndex(0);
+    if (findOpen && findQuery && findMatches.length > 0) {
+      jumpToFindMatch(0);
+    }
+  }, [findQuery, findCaseSensitive, viewMode]);
+
+  useEffect(() => {
+    setExpandedFolds(new Set());
+  }, [data]);
   const [currentChange, setCurrentChange] = useState(0);
   const [changeCount, setChangeCount] = useState(effectiveChanges.length);
   const liveChanges = useRef(effectiveChanges);
@@ -481,6 +630,13 @@ export function DiffEditors({
       { dark },
     );
     const navKeymap = keymap.of([
+      {
+        key: 'Mod-f',
+        run: () => {
+          openFindBar();
+          return true;
+        },
+      },
       {
         key: 'F7',
         run: () => {
@@ -757,6 +913,12 @@ export function DiffEditors({
           <span class="diff-change-count muted">
             {changeCount ? `${Math.min(currentChange + 1, changeCount)}/${changeCount} 处差异` : '无差异'}
           </span>
+          <ToolButton
+            icon="general/search"
+            label="在差异中查找 · Ctrl+F"
+            active={findOpen}
+            onClick={() => (findOpen ? setFindOpen(false) : openFindBar())}
+          />
         </div>
         <div class="diff-mode-toggle" role="group" aria-label="差异视图模式">
           <button
@@ -779,6 +941,26 @@ export function DiffEditors({
             单栏
           </button>
         </div>
+        {viewMode === 'unified' && hunkContext && (
+          <label title="在单栏视图中直接按块或勾选行暂存/取消暂存/丢弃">
+            <input
+              type="checkbox"
+              checked={inlineHunks}
+              onChange={(e) => setInlineHunks(e.currentTarget.checked)}
+            />
+            分块暂存
+          </label>
+        )}
+        {viewMode === 'unified' && !showInlineHunks && (
+          <label title="折叠连续未变更代码，仅保留差异前后 3 行上下文">
+            <input
+              type="checkbox"
+              checked={foldContext}
+              onChange={(e) => setFoldContext(e.currentTarget.checked)}
+            />
+            折叠上下文
+          </label>
+        )}
         <label title="忽略行首尾及连续空格/制表符差异，自动保存设置">
           <input
             type="checkbox"
@@ -887,12 +1069,72 @@ export function DiffEditors({
         )}
         <span>{labels?.[1] ?? '修改后'}{editing ? (dirty ? ' · 未保存' : ' · 可编辑') : ''}</span>
       </div>
+      {findOpen && (
+        <div class="diff-find-bar" role="search" aria-label="在差异中查找">
+          <input
+            ref={findInputRef}
+            type="text"
+            value={findQuery}
+            placeholder="在当前差异中查找…"
+            onInput={(e) => setFindQuery(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setFindOpen(false);
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                jumpToFindMatch(findIndex + (e.shiftKey ? -1 : 1));
+              }
+            }}
+          />
+          <span class="muted diff-find-count">
+            {findQuery ? (findMatches.length ? `${Math.min(findIndex + 1, findMatches.length)}/${findMatches.length}` : '0 处') : ''}
+          </span>
+          <label class="diff-find-case" title="区分大小写">
+            <input
+              type="checkbox"
+              checked={findCaseSensitive}
+              onChange={(e) => setFindCaseSensitive(e.currentTarget.checked)}
+            />
+            Aa
+          </label>
+          <button
+            type="button"
+            disabled={!findMatches.length}
+            title="上一处 (Shift+Enter)"
+            onClick={() => jumpToFindMatch(findIndex - 1)}
+          >
+            上一处
+          </button>
+          <button
+            type="button"
+            disabled={!findMatches.length}
+            title="下一处 (Enter)"
+            onClick={() => jumpToFindMatch(findIndex + 1)}
+          >
+            下一处
+          </button>
+          <button type="button" title="关闭查找 (Esc)" onClick={() => setFindOpen(false)}>
+            ×
+          </button>
+        </div>
+      )}
       {(data.large || data.simplified) && (
         <div class="message notice-message" role="status">
           {data.simplified ? '差异计算超时，当前显示整块变化' : '大文件模式 · 行级比较'}
         </div>
       )}
-      {viewMode === 'unified' ? (
+      {showInlineHunks && hunkContext ? (
+        <InlineHunkDiff
+          root={hunkContext.root}
+          path={hunkContext.path}
+          area={hunkContext.area}
+          version={hunkContext.version}
+          findQuery={findOpen ? findQuery : ''}
+          findCaseSensitive={findCaseSensitive}
+          onMutated={hunkContext.onMutated}
+        />
+      ) : viewMode === 'unified' ? (
         <div
           ref={unifiedRef}
           class="diff-unified"
@@ -900,34 +1142,61 @@ export function DiffEditors({
           aria-label="单栏统一差异视图"
           tabIndex={0}
           onKeyDown={(event) => {
-            if (event.key === 'F7') {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+              event.preventDefault();
+              openFindBar();
+            } else if (event.key === 'F7') {
               event.preventDefault();
               navigateChange(event.shiftKey ? -1 : 1);
             }
           }}
         >
-          {unifiedRows.map((row, idx) => (
-            <div
-              key={idx}
-              class={
-                'diff-unified-row' +
-                (row.kind === 'delete' ? ' is-delete' : row.kind === 'insert' ? ' is-insert' : '') +
-                (row.changeIndex !== undefined && row.changeIndex === currentChange ? ' is-active-change' : '')
-              }
-              data-change-index={row.changeIndex}
-              onClick={() => {
-                if (row.newLine) selection.current?.(row.newLine, 'RIGHT');
-                else if (row.oldLine) selection.current?.(row.oldLine, 'LEFT');
-              }}
-            >
-              <span class="diff-unified-ln">{row.oldLine ?? ''}</span>
-              <span class="diff-unified-ln">{row.newLine ?? ''}</span>
-              <span class="diff-unified-sign">
-                {row.kind === 'delete' ? '-' : row.kind === 'insert' ? '+' : ' '}
-              </span>
-              <span class="diff-unified-code">{row.text || ' '}</span>
-            </div>
-          ))}
+          {unifiedDisplay.map((item) => {
+            if (item.type === 'fold') {
+              return (
+                <button
+                  type="button"
+                  key={`fold-${item.id}`}
+                  class="diff-unified-fold"
+                  onClick={() => setExpandedFolds((prev) => new Set(prev).add(item.id))}
+                >
+                  ⋯ 展开 {item.count} 行未变更上下文 ⋯
+                </button>
+              );
+            }
+            const { row, rowIndex } = item;
+            const isFindMatch =
+              findOpen &&
+              findMatches.length > 0 &&
+              findMatches[findIndex]?.pane === 'unified' &&
+              findMatches[findIndex]?.rowIndex === rowIndex;
+            return (
+              <div
+                key={rowIndex}
+                class={
+                  'diff-unified-row' +
+                  (row.kind === 'delete' ? ' is-delete' : row.kind === 'insert' ? ' is-insert' : '') +
+                  (row.changeIndex !== undefined && row.changeIndex === currentChange ? ' is-active-change' : '') +
+                  (isFindMatch ? ' is-find-match' : '')
+                }
+                data-change-index={row.changeIndex}
+                data-unified-row={rowIndex}
+                onClick={() => {
+                  if (row.newLine) selection.current?.(row.newLine, 'RIGHT');
+                  else if (row.oldLine) selection.current?.(row.oldLine, 'LEFT');
+                }}
+              >
+                <span class="diff-unified-ln">{row.oldLine ?? ''}</span>
+                <span class="diff-unified-ln">{row.newLine ?? ''}</span>
+                <span class="diff-unified-sign">
+                  {row.kind === 'delete' ? '-' : row.kind === 'insert' ? '+' : ' '}
+                </span>
+                <span class="diff-unified-code">
+                  {renderHighlightedText(row.text, row.pairText, row.kind)}
+                </span>
+              </div>
+            );
+          })}
         </div>
       ) : (
         <div class="diff-editors">
@@ -1009,6 +1278,7 @@ export function DiffView({
   const [allowedKey, setAllowedKey] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [showBlame, setShowBlame] = useSetting('inlineBlame');
+  const [preferImagePreview, setPreferImagePreview] = useState(false);
   const [blame, setBlame] = useState<BlameLine[]>([]);
   const selectedLine = useRef<number>(1);
   const allowLarge = allowedKey === key;
@@ -1167,6 +1437,20 @@ export function DiffView({
       return false;
     }
   }
+  const resolvedLabels: [string, string] | undefined =
+    labels ??
+    (target?.area === 'staged'
+      ? ['HEAD', '暂存区']
+      : target?.area === 'unstaged'
+        ? ['暂存区', '工作区']
+        : undefined);
+  const hunkContext =
+    target &&
+    !target.revision &&
+    !target.beforeRevision &&
+    (target.area === 'staged' || target.area === 'unstaged')
+      ? { root, path: target.path, area: target.area, version, onMutated: onSaved }
+      : undefined;
   let content;
   if (!target) content = <div class="empty">选择文件查看差异</div>;
   else if (error?.key === key)
@@ -1186,6 +1470,8 @@ export function DiffView({
         )}
       </div>
     );
+  else if (data.file.image && (data.file.binary || preferImagePreview))
+    content = <ImageDiffView image={data.file.image} labels={resolvedLabels} />;
   else if (data.file.binary) content = <div class="empty">二进制文件</div>;
   else if (data.prepared)
     content = (
@@ -1193,10 +1479,7 @@ export function DiffView({
         key={key}
         data={data.prepared}
         path={target.path}
-        labels={labels ?? (
-          target?.area === 'staged' ? ['HEAD', '暂存区'] :
-          target?.area === 'unstaged' ? ['暂存区', '工作区'] : undefined
-        )}
+        labels={resolvedLabels}
         onLineSelect={(line) => {
           selectedLine.current = line;
         }}
@@ -1205,6 +1488,7 @@ export function DiffView({
         onToggleBlame={target.area === 'staged' ? undefined : setShowBlame}
         canEdit={canEdit}
         onSave={handleSaveWorktree}
+        hunkContext={hunkContext}
         onDirtyChange={(dirty) => {
           if (saveContext.current !== fileContext) return;
           const wasDirty = draftKey.current === key;
@@ -1232,6 +1516,15 @@ export function DiffView({
         <span class="spacer" />
         {target && (
           <div class="diff-external-tools">
+            {data?.file.image && !data.file.binary && (
+              <button
+                type="button"
+                class={preferImagePreview ? 'active' : ''}
+                onClick={() => setPreferImagePreview((v) => !v)}
+              >
+                {preferImagePreview ? '源码差异' : '图片预览'}
+              </button>
+            )}
             <EncodingSelect
               value={encodingOverride}
               detected={data?.file.afterEncoding || data?.file.beforeEncoding}

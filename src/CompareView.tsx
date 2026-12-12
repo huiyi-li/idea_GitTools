@@ -6,10 +6,12 @@ import { FileIcon, Icon, Modal, Split, ToolButton } from './ui/controls';
 export function CompareView({
   root,
   branch,
+  base,
   onClose,
 }: {
   root: string;
   branch: string;
+  base?: string;
   onClose: () => void;
 }) {
   const [comparison, setComparison] = useState<BranchComparison | null>(null);
@@ -22,7 +24,10 @@ export function CompareView({
     setLoading(true);
     setError('');
     setComparison(null);
-    void call<BranchComparison>('compare_branch', { root, branch })
+    const req = base
+      ? call<BranchComparison>('compare_revisions', { root, base, target: branch })
+      : call<BranchComparison>('compare_branch', { root, branch });
+    void req
       .then((value) => {
         if (current) setComparison(value);
       })
@@ -35,13 +40,13 @@ export function CompareView({
     return () => {
       current = false;
     };
-  }, [root, branch, version]);
+  }, [root, branch, base, version]);
   const selected = comparison?.changes.find((change) => change.path === path) ?? comparison?.changes[0];
   return (
-    <Modal title="比较分支" class="comparison-dialog" onClose={onClose}>
+    <Modal title={base ? '比较两个提交' : '比较分支'} class="comparison-dialog" onClose={onClose}>
       <header class="compare-header">
         <Icon name="vcs/diff" />
-        <h2>比较分支</h2>
+        <h2>{base ? '比较两个提交' : '比较分支'}</h2>
         <span class="spacer" />
         <ToolButton
           icon="general/refresh"

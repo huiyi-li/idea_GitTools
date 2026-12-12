@@ -20,6 +20,11 @@ const { SettingsModal } = await import('../src/SettingsModal');
 const { CommandPalette } = await import('../src/CommandPalette');
 const { CommitContextMenu } = await import('../src/layout/CommitContextMenu');
 const { InteractiveRebase } = await import('../src/InteractiveRebase');
+const { MaintenanceDialog } = await import('../src/MaintenanceDialog');
+const { ShortcutsDialog } = await import('../src/ShortcutsDialog');
+const { ImageDiffView } = await import('../src/ui/ImageDiffView');
+const { InlineHunkDiff } = await import('../src/ui/InlineHunkDiff');
+const { LogTable } = await import('../src/LogTable');
 const { getSetting, resetAllSettings } = await import('../src/state/settings');
 const host = document.body.appendChild(document.createElement('div'));
 afterEach(() => render(null, host));
@@ -381,4 +386,149 @@ test('CommandPalette filters commands by keyword and executes selection with Ent
   input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   assert.deepEqual(ran, ['settings']);
   assert.equal(closed, 1);
+});
+
+test('ImageDiffView renders side-by-side and swipe modes with byte delta', async () => {
+  render(
+    <ImageDiffView
+      image={{
+        mime: 'image/png',
+        beforeDataUrl: 'data:image/png;base64,AAAA',
+        afterDataUrl: 'data:image/png;base64,BBBBBB',
+        beforeBytes: 1024,
+        afterBytes: 2048,
+      }}
+      labels={['HEAD', '工作区']}
+    />,
+    host,
+  );
+  await waitFor(() => host.querySelectorAll('img').length === 2);
+  assert.ok(host.textContent?.includes('image/png'));
+  assert.ok(host.textContent?.includes('+1.0 KB'));
+  button('滑块对比').click();
+  await waitFor(() => host.querySelector('input[type="range"]'));
+});
+
+test('InlineHunkDiff stages selected lines and requires confirmation before discarding a hunk', async () => {
+  const calls: { cmd: string; args: any }[] = [];
+  (globalThis as any).testBackend = async (cmd: string, args: any) => {
+    calls.push({ cmd, args });
+    if (cmd === 'preview_hunks') {
+      return {
+        path: 'src/a.ts',
+        area: 'unstaged',
+        fingerprint: 'fp-1',
+        header: 'diff --git a/src/a.ts b/src/a.ts',
+        hunks: ['@@ -1,2 +1,2 @@\n-const a = 1;\n+const a = 2;\n const b = 3;\n'],
+      };
+    }
+    return undefined;
+  };
+  let mutated = 0;
+  render(
+    <InlineHunkDiff
+      root="C:/repo"
+      path="src/a.ts"
+      area="unstaged"
+      version={1}
+      onMutated={() => {
+        mutated++;
+      }}
+    />,
+    host,
+  );
+  await waitFor(() => host.querySelectorAll('.inline-hunk-checkbox').length === 2);
+  // Select the inserted line and stage selected lines
+  host.querySelectorAll<HTMLInputElement>('.inline-hunk-checkbox')[1].click();
+  await waitFor(() => [...host.querySelectorAll('button')].some((b) => b.textContent?.includes('暂存选中行 (1)')));
+  button('暂存选中行 (1)').click();
+  await waitFor(() => calls.some((c) => c.cmd === 'apply_hunk_lines'));
+  await waitFor(() => !button('丢弃此块').disabled);
+  const lineCall = calls.find((c) => c.cmd === 'apply_hunk_lines')!;
+  assert.equal(lineCall.args.discard, false);
+  assert.deepEqual(lineCall.args.selections, [{ hunk: 0, lines: [2] }]);
+  assert.ok(mutated >= 1);
+
+  // Discard requires explicit confirmation
+  button('丢弃此块').click();
+  await waitFor(() => [...host.querySelectorAll('button')].some((b) => b.textContent?.trim() === '确认丢弃此块'));
+  assert.equal(calls.some((c) => c.cmd === 'apply_hunk'), false);
+  button('确认丢弃此块').click();
+  await waitFor(() => calls.some((c) => c.cmd === 'apply_hunk' && c.args.discard === true));
+});
+
+test('MaintenanceDialog previews clean, prunes remote, runs gc, and displays LFS status', async () => {
+  const calls: { cmd: string; args: any }[] = [];
+  (globalThis as any).testBackend = async (cmd: string, args: any) => {
+    calls.push({ cmd, args });
+    if (cmd === 'preview_clean') {
+      return [
+        { path: 'temp.log', ignored: false, directory: false },
+        ...(args.includeIgnored ? [{ path: 'dist', ignored: true, directory: true }] : []),
+      ];
+    }
+    if (cmd === 'execute_clean') return args.paths.length;
+    if (cmd === 'remote_prune') return '已修剪 origin';
+    if (cmd === 'run_git_gc') return '压缩完成';
+    if (cmd === 'lfs_status') return { available: true, version: 'git-lfs/3.5.1', trackedPatterns: ['*.psd'], files: ['art.psd'] };
+    if (cmd === 'lfs_action') return 'lfs pull ok';
+    return undefined;
+  };
+  render(
+    <MaintenanceDialog
+      root="C:/repo"
+      remotes={[{ name: 'origin', url: 'https://example.com/repo.git' }]}
+      onClose={noClose}
+      onChanged={noChange}
+    />,
+    host,
+  );
+  await waitFor(() => host.textContent?.includes('temp.log'));
+  button('清理选中 (1)…').click();
+  await waitFor(() => [...host.querySelectorAll('button')].some((b) => b.textContent?.trim() === '确认永久删除'));
+  button('确认永久删除').click();
+  await waitFor(() => calls.some((c) => c.cmd === 'execute_clean'));
+  await waitFor(() => !button('远端修剪与 GC').disabled);
+
+  button('远端修剪与 GC').click();
+  await waitFor(() => host.textContent?.includes('origin'));
+  button('Prune').click();
+  await waitFor(() => calls.some((c) => c.cmd === 'remote_prune' && c.args.remote === 'origin'));
+  await waitFor(() => !button('标准压缩 (git gc)').disabled);
+  button('标准压缩 (git gc)').click();
+  await waitFor(() => calls.some((c) => c.cmd === 'run_git_gc' && c.args.aggressive === false));
+  await waitFor(() => !button('Git LFS').disabled);
+
+  button('Git LFS').click();
+  await waitFor(() => host.textContent?.includes('git-lfs/3.5.1'));
+  button('LFS Pull').click();
+  await waitFor(() => calls.some((c) => c.cmd === 'lfs_action' && c.args.action === 'pull'));
+});
+
+test('ShortcutsDialog and LogTable multi-commit Ctrl+Click selection work', async () => {
+  render(<ShortcutsDialog onClose={noClose} />, host);
+  await waitFor(() => host.textContent?.includes('Ctrl + F') && host.textContent?.includes('Alt + 1'));
+  render(null, host);
+
+  const commits = [
+    { hash: '1'.repeat(40), parents: ['2'.repeat(40)], author: 'A', email: 'a@x', time: 100, subject: 'second', refs: ['HEAD -> main'] },
+    { hash: '2'.repeat(40), parents: [], author: 'A', email: 'a@x', time: 90, subject: 'first', refs: [] },
+  ];
+  let multi: string[] = [];
+  render(
+    <LogTable
+      commits={commits}
+      selected={commits[0].hash}
+      selectedHashes={multi}
+      onSelect={() => {}}
+      onMultiSelect={(next) => {
+        multi = next;
+      }}
+    />,
+    host,
+  );
+  const rows = host.querySelectorAll<HTMLElement>('.commit-row');
+  assert.equal(rows.length, 2);
+  rows[1].dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+  assert.deepEqual(multi, [commits[0].hash, commits[1].hash]);
 });

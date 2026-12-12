@@ -18,6 +18,7 @@ export interface AppSettings {
   inlineBlame: boolean;
   diffSyncScroll: boolean;
   diffIgnoreWhitespace: boolean;
+  diffFoldContext: boolean;
   diffViewMode: DiffViewMode;
   wordDiffHighlights: boolean;
   externalEditorCommand: string;
@@ -44,6 +45,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   inlineBlame: false,
   diffSyncScroll: true,
   diffIgnoreWhitespace: false,
+  diffFoldContext: false,
   diffViewMode: 'split',
   wordDiffHighlights: true,
   externalEditorCommand: '',
@@ -68,6 +70,7 @@ const STORAGE_KEYS: Record<SettingKey, string> = {
   inlineBlame: 'diff.inlineBlame',
   diffSyncScroll: 'diff.syncScroll',
   diffIgnoreWhitespace: 'diff.ignoreWhitespace',
+  diffFoldContext: 'diff.foldContext',
   diffViewMode: 'diff.viewMode',
   wordDiffHighlights: 'diff.wordHighlights',
   externalEditorCommand: 'editor.externalCommand',
@@ -164,6 +167,7 @@ export function getAllSettings(): AppSettings {
     inlineBlame: getSetting('inlineBlame'),
     diffSyncScroll: getSetting('diffSyncScroll'),
     diffIgnoreWhitespace: getSetting('diffIgnoreWhitespace'),
+    diffFoldContext: getSetting('diffFoldContext'),
     diffViewMode: getSetting('diffViewMode'),
     wordDiffHighlights: getSetting('wordDiffHighlights'),
     externalEditorCommand: getSetting('externalEditorCommand'),

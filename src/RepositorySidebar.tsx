@@ -18,9 +18,12 @@ export const RepositorySidebar = memo(function RepositorySidebar({
   onStash,
   onApplyStash,
   onDropStash,
+  onPreviewStash,
+  selectedStashHash,
   onManageStash,
   onManageTags,
   onManageRemotes,
+  onPruneRemote,
   onCopyText,
   onOpen,
   onAction,
@@ -38,9 +41,12 @@ export const RepositorySidebar = memo(function RepositorySidebar({
   onStash: () => void;
   onApplyStash: (stash: Status['stashes'][number], pop?: boolean) => void;
   onDropStash?: (stash: Status['stashes'][number]) => void;
+  onPreviewStash?: (stash: Status['stashes'][number]) => void;
+  selectedStashHash?: string | null;
   onManageStash: (stash?: Status['stashes'][number]) => void;
   onManageTags?: () => void;
   onManageRemotes?: () => void;
+  onPruneRemote?: (remoteName: string) => void;
   onCopyText?: (text: string, label: string) => void;
   onOpen: (path: string) => void;
   onAction: (branch: Branch, action: BranchAction) => void;
@@ -292,10 +298,19 @@ export const RepositorySidebar = memo(function RepositorySidebar({
               />
             </div>
             {status.stashes.map((stash) => (
-              <div class="stash-item" key={`${stash.reference}-${stash.hash}-${stash.message}`}
+              <div
+                class={`stash-item ${selectedStashHash === stash.hash ? 'active' : ''}`}
+                key={`${stash.reference}-${stash.hash}-${stash.message}`}
                 onContextMenu={event => { event.preventDefault(); if (!busy) setStashContext({ reference: stash.reference, point: { x: event.clientX, y: event.clientY } }); }}>
                 <Icon name="vcsimpl/stash" />
-                <button class="ellipsis" title={`${stash.reference} · ${stash.message}`} disabled={busy} onClick={() => onManageStash(stash)}>{stash.reference} · {stash.message}</button>
+                <button
+                  class="ellipsis"
+                  title={`${stash.reference} · ${stash.message}\n单击预览储藏文件与差异`}
+                  disabled={busy}
+                  onClick={() => (onPreviewStash ? onPreviewStash(stash) : onManageStash(stash))}
+                >
+                  {stash.reference} · {stash.message}
+                </button>
                 <ToolButton
                   icon="vcs/update"
                   label={`应用并保留 ${stash.message}`}
@@ -418,6 +433,7 @@ export const RepositorySidebar = memo(function RepositorySidebar({
                           <>
                             <div class="menu-caption">{remote.name}</div>
                             <button onClick={onFetch}>Fetch 获取远程更新…</button>
+                            {onPruneRemote && <button onClick={() => onPruneRemote(remote.name)}>修剪失效跟踪分支 (Prune)</button>}
                             {onCopyText && <button onClick={() => onCopyText(remote.url, '远程 URL')}>复制远程 URL</button>}
                             {onManageRemotes && <button onClick={onManageRemotes}>管理远程仓库…</button>}
                           </>

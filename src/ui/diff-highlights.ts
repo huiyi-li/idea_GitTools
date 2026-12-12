@@ -255,7 +255,7 @@ export const diffLineHighlights = ViewPlugin.fromClass(
 
 const wordDiffCache = new Map<string, [number, number][]>();
 
-function cachedWordDiffSpans(lineText: string, pairText: string): [number, number][] {
+export function cachedWordDiffSpans(lineText: string, pairText: string): [number, number][] {
   const key = `${lineText}\0${pairText}`;
   const cached = wordDiffCache.get(key);
   if (cached) {
