@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=../dist");
     // Unit-test executables also need Common Controls v6. tauri-build embeds
     // the application resource in the main binary, but not the test harness.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
