@@ -123,6 +123,8 @@ impl Git {
         ])
         .await?;
         let mut command = Command::new("git");
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
         command.current_dir(&self.root).args([
             "-c",
             "core.abbrev=40",

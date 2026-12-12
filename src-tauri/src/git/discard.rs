@@ -157,6 +157,16 @@ impl WorktreeBackup {
                         .as_file()
                         .set_permissions(permissions.clone())
                         .map_err(|error| error.to_string())?;
+                    #[cfg(windows)]
+                    {
+                        if let Ok(meta) = fs::symlink_metadata(path) {
+                            if meta.file_type().is_file() && meta.permissions().readonly() {
+                                let mut perms = meta.permissions();
+                                perms.set_readonly(false);
+                                let _ = fs::set_permissions(path, perms);
+                            }
+                        }
+                    }
                     temporary.persist(path).map_err(|error| error.to_string())?;
                 }
                 SavedContent::Symlink(target, is_directory) => {

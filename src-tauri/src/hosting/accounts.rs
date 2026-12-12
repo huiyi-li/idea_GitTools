@@ -4,6 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use std::time::SystemTime;
 
 pub trait Credentials: Send + Sync {
     fn get(&self, id: &str) -> Result<Option<String>, String>;
@@ -56,10 +57,16 @@ impl Credentials for NativeCredentials {
     }
 }
 
+struct CachedEntry {
+    account: Account,
+    token: String,
+    file_mtime: Option<SystemTime>,
+}
+
 pub struct AccountStore {
     directory: PathBuf,
     credentials: Arc<dyn Credentials>,
-    cache: RwLock<HashMap<String, (Account, String)>>,
+    cache: RwLock<HashMap<String, CachedEntry>>,
 }
 
 impl AccountStore {
@@ -71,13 +78,36 @@ impl AccountStore {
         }
     }
 
+    fn current_file_mtime(&self) -> Option<SystemTime> {
+        std::fs::metadata(self.path()).ok()?.modified().ok()
+    }
+
     pub fn cached_session(&self, id: &str) -> Option<(Account, String)> {
-        self.cache.read().ok()?.get(id).cloned()
+        let entry = self.cache.read().ok()?.get(id).map(|e| {
+            (e.account.clone(), e.token.clone(), e.file_mtime)
+        })?;
+        if self.current_file_mtime() != entry.2 {
+            self.cache_remove(id);
+            return None;
+        }
+        Some((entry.0, entry.1))
+    }
+
+    pub fn invalidate_cache(&self, id: &str) {
+        self.cache_remove(id);
     }
 
     fn cache_put(&self, account: Account, token: String) {
+        let file_mtime = self.current_file_mtime();
         if let Ok(mut guard) = self.cache.write() {
-            guard.insert(account.id.clone(), (account, token));
+            guard.insert(
+                account.id.clone(),
+                CachedEntry {
+                    account,
+                    token,
+                    file_mtime,
+                },
+            );
         }
     }
 

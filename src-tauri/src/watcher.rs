@@ -58,8 +58,12 @@ fn relevant_git_relative(first: Option<&str>, third: Option<&str>, last: Option<
     !first.is_some_and(|part| matches!(part, "objects" | "logs"))
 }
 
-fn relevant_path(path: &Path, metadata_roots: &[Vec<String>]) -> bool {
-    if metadata_roots.is_empty() {
+fn relevant_path(
+    path: &Path,
+    worktree_root: Option<&[String]>,
+    metadata_roots: &[Vec<String>],
+) -> bool {
+    if metadata_roots.is_empty() && worktree_root.is_none() {
         let mut after_git = false;
         let mut git_idx = 0usize;
         let mut first: Option<&str> = None;
@@ -102,9 +106,22 @@ fn relevant_path(path: &Path, metadata_roots: &[Vec<String>]) -> bool {
 
     let parts = components(path);
     let metadata_start = metadata_roots.iter().filter(|root| parts.starts_with(root)).map(Vec::len).max()
-        .or_else(|| parts.iter().position(|part| part == ".git").map(|index| index + 1));
+        .or_else(|| {
+            let rel_start = worktree_root
+                .filter(|root| parts.starts_with(root))
+                .map(|root| root.len())
+                .unwrap_or(0);
+            parts[rel_start..]
+                .iter()
+                .position(|part| part == ".git")
+                .map(|index| rel_start + index + 1)
+        });
     let Some(start) = metadata_start else {
-        return !parts.iter().any(|part| SKIP_WORKTREE_DIRS.contains(&part.as_str()));
+        let rel = worktree_root
+            .filter(|root| parts.starts_with(root))
+            .map(|root| &parts[root.len()..])
+            .unwrap_or(&parts[..]);
+        return !rel.iter().any(|part| SKIP_WORKTREE_DIRS.contains(&part.as_str()));
     };
     let relative = &parts[start..];
     relevant_git_relative(
@@ -114,18 +131,27 @@ fn relevant_path(path: &Path, metadata_roots: &[Vec<String>]) -> bool {
     )
 }
 
-fn relevant(event: &notify::Event, metadata_roots: &[Vec<String>]) -> bool {
-    !matches!(event.kind, EventKind::Access(_)) && event.paths.iter().any(|path| relevant_path(path, metadata_roots))
+fn relevant(
+    event: &notify::Event,
+    worktree_root: Option<&[String]>,
+    metadata_roots: &[Vec<String>],
+) -> bool {
+    !matches!(event.kind, EventKind::Access(_))
+        && event
+            .paths
+            .iter()
+            .any(|path| relevant_path(path, worktree_root, metadata_roots))
 }
 
 impl RepositoryWatcher {
     pub fn new(paths: Vec<PathBuf>, root: String, app: tauri::AppHandle) -> Result<Self, String> {
         let (sender, mut receiver) = watch::channel(());
+        let worktree_root = paths.first().map(|path| components(path));
         let metadata_roots: Vec<_> = paths.iter().skip(1).map(|path| components(path)).collect();
         let last_error_ms = AtomicU64::new(0);
         let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
             let should_notify = match result {
-                Ok(event) => relevant(&event, &metadata_roots),
+                Ok(event) => relevant(&event, worktree_root.as_deref(), &metadata_roots),
                 Err(_) => {
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
@@ -189,24 +215,39 @@ mod tests {
             "/repo/dist/bundle.js",
             "/repo/.venv/lib/site.py",
         ] {
-            assert!(!relevant_path(Path::new(path), &[]), "{path}");
+            assert!(!relevant_path(Path::new(path), None, &[]), "{path}");
         }
         for path in ["/repo/file.txt", "/repo/ideagittool-local-history/source.ts", "/repo/.git/index", "/repo/.git/HEAD", "/repo/.git/refs/heads/logs"] {
-            assert!(relevant_path(Path::new(path), &[]), "{path}");
+            assert!(relevant_path(Path::new(path), None, &[]), "{path}");
         }
+    }
+
+    #[test]
+    fn ancestor_build_dir_does_not_hide_worktree_changes() {
+        let root = components(Path::new("/build/my-repo"));
+        assert!(relevant_path(
+            Path::new("/build/my-repo/src/main.rs"),
+            Some(&root),
+            &[]
+        ));
+        assert!(!relevant_path(
+            Path::new("/build/my-repo/target/debug/app.exe"),
+            Some(&root),
+            &[]
+        ));
     }
 
     #[test]
     fn external_worktree_metadata_is_filtered_without_hiding_real_changes() {
         let roots = vec![components(Path::new("/metadata/custom.git/worktrees/test")), components(Path::new("/metadata/custom.git"))];
         for path in ["/metadata/custom.git/worktrees/test/ideagittool-local-history/a.json", "/metadata/custom.git/worktrees/test/logs/HEAD", "/metadata/custom.git/worktrees/test/index.lock"] {
-            assert!(!relevant_path(Path::new(path), &roots), "{path}");
+            assert!(!relevant_path(Path::new(path), None, &roots), "{path}");
         }
-        assert!(relevant_path(Path::new("/metadata/custom.git/worktrees/test/index"), &roots));
-        assert!(relevant_path(Path::new("/metadata/custom.git/refs/heads/main"), &roots));
+        assert!(relevant_path(Path::new("/metadata/custom.git/worktrees/test/index"), None, &roots));
+        assert!(relevant_path(Path::new("/metadata/custom.git/refs/heads/main"), None, &roots));
         let renamed = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(PathBuf::from("/repo/.git/index.lock")).add_path(PathBuf::from("/repo/.git/index"));
-        assert!(relevant(&renamed, &[]));
+        assert!(relevant(&renamed, None, &[]));
         let accessed = notify::Event::new(EventKind::Access(AccessKind::Any)).add_path(PathBuf::from("/repo/file.txt"));
-        assert!(!relevant(&accessed, &[]));
+        assert!(!relevant(&accessed, None, &[]));
     }
 }

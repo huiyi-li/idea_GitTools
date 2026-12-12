@@ -404,7 +404,7 @@ impl Git {
                 })
             }
             PendingUpdateRestore::Stash { hash, reference } => {
-                let _ = self
+                let pop_result = self
                     .edit_stash(super::management::StashEdit {
                         action: "pop".into(),
                         hash,
@@ -418,6 +418,11 @@ impl Git {
                 let after = self.status().await?;
                 let stash_conflicts = after.repository.operation != "none"
                     || after.changes.iter().any(|c| c.conflict);
+                if let Err(err) = pop_result {
+                    if !stash_conflicts {
+                        return Err(format!("项目已拉取，但自动恢复 Stash 修改失败：{err}"));
+                    }
+                }
                 Ok(UpdateFinishResult {
                     restored: true,
                     conflicts: stash_conflicts,

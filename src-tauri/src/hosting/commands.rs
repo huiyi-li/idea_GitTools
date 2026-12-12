@@ -113,6 +113,7 @@ pub async fn hosting_validate(
     state: State<'_, Hosting>,
 ) -> Result<Account, String> {
     let _permit = state.permit().await?;
+    state.store.invalidate_cache(&account_id);
     state.session(account_id).await?.identity().await
 }
 

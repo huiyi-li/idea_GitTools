@@ -352,10 +352,16 @@ async fn multi_repository_branch_action(
     for git in repositories {
         let root = git.root_string();
         let outcome = match action.as_str() {
-            "checkout" => git
-                .checkout(&branch)
-                .await
-                .map(|()| format!("已切换到分支 {branch}")),
+            "checkout" => {
+                let target = if branch.starts_with("refs/") {
+                    branch.clone()
+                } else {
+                    format!("refs/heads/{branch}")
+                };
+                git.checkout(&target)
+                    .await
+                    .map(|()| format!("已切换到分支 {branch}"))
+            }
             "create" => git
                 .create_branch(&branch)
                 .await
@@ -400,7 +406,11 @@ async fn multi_repository_history_action(
                 return Err("选中的提交不在当前分支的可重放范围内".into());
             }
             let mut command = git.interactive_command(preview, std::mem::take(&mut entries)).await?;
-            let output = command.output().await.map_err(|error| format!("删除提交失败：{error}"))?;
+            command.kill_on_drop(true);
+            let output = tokio::time::timeout(std::time::Duration::from_secs(120), command.output())
+                .await
+                .map_err(|_| "删除提交超时（120 秒），请刷新后检查仓库状态".to_string())?
+                .map_err(|error| format!("删除提交失败：{error}"))?;
             if !output.status.success() {
                 return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
             }
@@ -458,18 +468,69 @@ async fn save_worktree_file(
         .await
 }
 
+fn normalize_os_path(path: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return std::path::PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn supports_goto_flag(program: &str) -> bool {
+    let name = std::path::Path::new(program)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "code" | "code.cmd" | "code.exe" | "code-insiders" | "code-insiders.cmd" | "cursor" | "cursor.cmd" | "cursor.exe" | "windsurf" | "windsurf.cmd" | "codium" | "codium.cmd"
+    )
+}
+
 #[tauri::command]
 async fn open_in_editor(
     root: String,
     path: String,
     line: Option<usize>,
+    custom_command: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let file_path = state.read_git(&root).await?.resolve_worktree_file(&path)?;
+    let file_path = normalize_os_path(&state.read_git(&root).await?.resolve_worktree_file(&path)?);
+    let file_text = file_path.to_string_lossy().into_owned();
+    let custom = custom_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(program) = custom {
+        let mut cmd = tokio::process::Command::new(program);
+        if let Some(line_num) = line.filter(|&l| l > 0) {
+            if supports_goto_flag(program) {
+                cmd.args(["--reuse-window", "--goto", &format!("{file_text}:{line_num}")]);
+            } else {
+                cmd.arg(&file_text);
+            }
+        } else {
+            cmd.arg(&file_text);
+        }
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(0x08000000);
+        }
+        if cmd.spawn().is_ok() {
+            return Ok(());
+        }
+    }
     if let Some(line_num) = line.filter(|&l| l > 0) {
-        let goto = format!("{}:{line_num}", file_path.to_string_lossy());
+        let goto = format!("{file_text}:{line_num}");
         let mut cmd = tokio::process::Command::new(if cfg!(windows) { "code.cmd" } else { "code" });
         cmd.args(["--reuse-window", "--goto", &goto]);
         #[cfg(windows)]
@@ -481,7 +542,7 @@ async fn open_in_editor(
         }
     }
     app.opener()
-        .open_path(file_path.to_string_lossy().as_ref(), None::<&str>)
+        .open_path(&file_text, None::<&str>)
         .map_err(|e| format!("打开外部编辑器失败：{e}"))
 }
 
@@ -493,7 +554,7 @@ async fn reveal_in_explorer(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let target = state.read_git(&root).await?.resolve_reveal_path(&path)?;
+    let target = normalize_os_path(&state.read_git(&root).await?.resolve_reveal_path(&path)?);
     app.opener()
         .reveal_item_in_dir(&target)
         .map_err(|e| format!("在资源管理器中显示失败：{e}"))
@@ -885,7 +946,8 @@ async fn recovery_overview(
     root: String,
     state: State<'_, AppState>,
 ) -> Result<RecoveryOverview, String> {
-    state.read_git(&root).await?.recovery_overview().await
+    let (_write, git) = state.write_git(&root).await?;
+    git.recovery_overview().await
 }
 
 #[tauri::command]

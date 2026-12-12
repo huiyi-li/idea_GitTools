@@ -713,6 +713,16 @@ fn replace_file(source: impl AsRef<Path>, destination: &Path) -> Result<(), Stri
     if !fs::symlink_metadata(source).map_err(|e| e.to_string())?.file_type().is_file() {
         return Err("替换来源必须是普通文件".into());
     }
+    #[cfg(windows)]
+    {
+        if let Ok(meta) = fs::symlink_metadata(destination) {
+            if meta.file_type().is_file() && meta.permissions().readonly() {
+                let mut perms = meta.permissions();
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(destination, perms);
+            }
+        }
+    }
     fs::rename(source, destination).map_err(|e| e.to_string())
 }
 

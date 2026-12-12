@@ -146,23 +146,79 @@ fn parse_header_b_path(header: &str) -> Option<String> {
     None
 }
 
-pub fn split_patch_sections(patch: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    let mut current_path: Option<String> = None;
-    let mut current_section = String::new();
-    for line in patch.split_inclusive('\n') {
-        if line.starts_with("diff --git ") {
-            if let Some(path) = current_path.take() {
-                map.insert(path, std::mem::take(&mut current_section));
-            }
-            current_path = parse_header_b_path(line.trim_end_matches(['\r', '\n']));
+fn parse_patch_path_line(line: &str, prefix: &str) -> Option<String> {
+    let rest = line.strip_prefix(prefix)?.trim_end_matches('\t');
+    if rest == "/dev/null" {
+        return None;
+    }
+    let unquoted = unquote_git_path(rest);
+    if prefix == "rename to " {
+        Some(unquoted)
+    } else {
+        unquoted
+            .strip_prefix("b/")
+            .or_else(|| unquoted.strip_prefix("a/"))
+            .map(str::to_owned)
+            .or(Some(unquoted))
+    }
+}
+
+fn extract_section_path(header_line: &str, section: &[u8]) -> Option<String> {
+    let mut from_minus: Option<String> = None;
+    for raw in section.split(|&b| b == b'\n') {
+        let trimmed = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if trimmed.starts_with(b"@@ ") || trimmed.starts_with(b"GIT binary patch") {
+            break;
         }
-        if current_path.is_some() {
-            current_section.push_str(line);
+        if let Ok(line) = std::str::from_utf8(trimmed) {
+            if let Some(p) = parse_patch_path_line(line, "rename to ") {
+                return Some(p);
+            }
+            if let Some(p) = parse_patch_path_line(line, "+++ ") {
+                return Some(p);
+            }
+            if from_minus.is_none() {
+                if let Some(p) = parse_patch_path_line(line, "--- ") {
+                    from_minus = Some(p);
+                }
+            }
         }
     }
-    if let Some(path) = current_path {
-        map.insert(path, current_section);
+    from_minus.or_else(|| parse_header_b_path(header_line))
+}
+
+pub fn split_patch_sections_bytes(patch: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let mut map = BTreeMap::new();
+    let mut current_header: Option<String> = None;
+    let mut current_section = Vec::new();
+    let mut start = 0usize;
+    while start < patch.len() {
+        let end = match patch[start..].iter().position(|&b| b == b'\n') {
+            Some(pos) => start + pos + 1,
+            None => patch.len(),
+        };
+        let line = &patch[start..end];
+        start = end;
+        if line.starts_with(b"diff --git ") {
+            if let Some(header) = current_header.take() {
+                let sec = std::mem::take(&mut current_section);
+                if let Some(path) = extract_section_path(&header, &sec) {
+                    map.insert(path, sec);
+                }
+            }
+            let header_str = String::from_utf8_lossy(line)
+                .trim_end_matches(['\r', '\n'])
+                .to_owned();
+            current_header = Some(header_str);
+        }
+        if current_header.is_some() {
+            current_section.extend_from_slice(line);
+        }
+    }
+    if let Some(header) = current_header {
+        if let Some(path) = extract_section_path(&header, &current_section) {
+            map.insert(path, current_section);
+        }
     }
     map
 }
@@ -221,7 +277,7 @@ impl Git {
     pub async fn build_local_patch(
         &self,
         requested_paths: &[String],
-    ) -> Result<(String, Vec<ShelfFile>), String> {
+    ) -> Result<(Vec<u8>, Vec<ShelfFile>), String> {
         let status = self.status().await?;
         if status.changes.iter().any(|c| c.conflict) {
             return Err("存在未解决的合并冲突，请先解决冲突后再生成补丁或 Shelf".into());
@@ -294,8 +350,7 @@ impl Git {
             .execute_with_env(&diff_args, None, &env)
             .await?
             .checked()?;
-        let patch = String::from_utf8_lossy(&patch_bytes).into_owned();
-        if patch.trim().is_empty() {
+        if patch_bytes.iter().all(|b| b.is_ascii_whitespace()) {
             return Err("所选更改未包含有效的文件内容差异".into());
         }
 
@@ -349,7 +404,7 @@ impl Git {
             })
         })
         .await?;
-        Ok((patch, shelf_files))
+        Ok((patch_bytes, shelf_files))
     }
 
     pub async fn shelf_list(&self) -> Result<Vec<ShelfEntry>, String> {
@@ -372,7 +427,7 @@ impl Git {
             .duration_since(UNIX_EPOCH)
             .map_err(|e| e.to_string())?
             .as_millis() as u64;
-        let digest = format!("{:x}", Sha256::digest(patch.as_bytes()));
+        let digest = format!("{:x}", Sha256::digest(&patch));
         let id = format!("{timestamp}-{}", &digest[..12]);
         let entry = ShelfEntry {
             id: id.clone(),
@@ -388,7 +443,7 @@ impl Git {
         let dir = shelf_dir(self).await?;
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let file_path = patch_path(self, &id).await?;
-        super::merge::atomic_write(&file_path, patch.as_bytes(), None)?;
+        super::merge::atomic_write(&file_path, &patch, None)?;
         let mut entries = read_entries(self).await?;
         entries.insert(0, entry.clone());
         write_entries(self, &entries).await?;
@@ -416,9 +471,9 @@ impl Git {
             .ok_or("所选 Shelf 已不存在，请刷新列表")?;
         let entry = entries[index].clone();
         let full_patch_path = patch_path(self, id).await?;
-        let full_patch = fs::read_to_string(&full_patch_path)
-            .map_err(|_| "Shelf 补丁文件丢失或不是有效 UTF-8 文本".to_string())?;
-        let sections = split_patch_sections(&full_patch);
+        let full_patch = fs::read(&full_patch_path)
+            .map_err(|_| "Shelf 补丁文件丢失或无法读取".to_string())?;
+        let sections = split_patch_sections_bytes(&full_patch);
 
         let selected_files: Vec<ShelfFile> = if paths.is_empty() {
             entry.files.clone()
@@ -434,22 +489,22 @@ impl Git {
             return Err("请选择至少一个要恢复的 Shelf 文件".into());
         }
 
-        let target_patch = if paths.is_empty() || selected_files.len() == entry.files.len() {
-            full_patch.clone()
+        let target_patch: Vec<u8> = if paths.is_empty() || selected_files.len() == entry.files.len() {
+            full_patch
         } else {
-            let mut combined = String::new();
+            let mut combined = Vec::new();
             for f in &selected_files {
                 if let Some(sec) = sections.get(&f.path) {
-                    combined.push_str(sec);
+                    combined.extend_from_slice(sec);
                 }
             }
-            if combined.trim().is_empty() {
+            if combined.iter().all(|b| b.is_ascii_whitespace()) {
                 return Err("无法在补丁中定位所选文件的差异片段".into());
             }
             combined
         };
 
-        let result = self.apply_patch_content(&target_patch).await?;
+        let result = self.apply_patch_bytes(&target_patch).await?;
         if remove_applied && !result.conflicts {
             let remaining: Vec<ShelfFile> = entry
                 .files
@@ -462,12 +517,14 @@ impl Git {
             } else {
                 let applied_id = format!("{}-applied-{}", entry.id, entries.len() + 1);
                 let applied_patch_path = patch_path(self, &applied_id).await?;
-                super::merge::atomic_write(&applied_patch_path, target_patch.as_bytes(), None)?;
-                let remaining_patch: String = remaining
-                    .iter()
-                    .filter_map(|f| sections.get(&f.path).map(String::as_str))
-                    .collect();
-                super::merge::atomic_write(&full_patch_path, remaining_patch.as_bytes(), None)?;
+                super::merge::atomic_write(&applied_patch_path, &target_patch, None)?;
+                let mut remaining_patch = Vec::new();
+                for f in &remaining {
+                    if let Some(sec) = sections.get(&f.path) {
+                        remaining_patch.extend_from_slice(sec);
+                    }
+                }
+                super::merge::atomic_write(&full_patch_path, &remaining_patch, None)?;
                 entries[index].files = remaining;
                 entries.push(ShelfEntry {
                     id: applied_id,
@@ -482,8 +539,8 @@ impl Git {
         Ok(result)
     }
 
-    pub async fn apply_patch_content(&self, patch: &str) -> Result<ShelfApplyResult, String> {
-        if patch.trim().is_empty() {
+    pub async fn apply_patch_bytes(&self, patch: &[u8]) -> Result<ShelfApplyResult, String> {
+        if patch.iter().all(|b| b.is_ascii_whitespace()) {
             return Err("补丁内容为空".into());
         }
         let temp_dir = tempfile::Builder::new()
@@ -491,7 +548,7 @@ impl Git {
             .tempdir()
             .map_err(|e| e.to_string())?;
         let temp_patch = temp_dir.path().join("changes.patch");
-        fs::write(&temp_patch, patch.as_bytes()).map_err(|e| e.to_string())?;
+        fs::write(&temp_patch, patch).map_err(|e| e.to_string())?;
         let patch_arg = temp_patch.to_string_lossy().into_owned();
 
         let direct = self
@@ -612,18 +669,18 @@ impl Git {
     ) -> Result<String, String> {
         let full_patch_path = patch_path(self, id).await?;
         let full_patch =
-            fs::read_to_string(&full_patch_path).map_err(|_| "无法读取 Shelf 补丁文件".to_string())?;
+            fs::read(&full_patch_path).map_err(|_| "无法读取 Shelf 补丁文件".to_string())?;
         let output = if paths.is_empty() {
             full_patch
         } else {
-            let sections = split_patch_sections(&full_patch);
-            let mut selected = String::new();
+            let sections = split_patch_sections_bytes(&full_patch);
+            let mut selected = Vec::new();
             for p in &paths {
                 if let Some(sec) = sections.get(p) {
-                    selected.push_str(sec);
+                    selected.extend_from_slice(sec);
                 }
             }
-            if selected.trim().is_empty() {
+            if selected.iter().all(|b| b.is_ascii_whitespace()) {
                 return Err("所选文件在 Shelf 补丁中无内容".into());
             }
             selected
@@ -633,9 +690,9 @@ impl Git {
             if dest_path.as_os_str().is_empty() || dest_path.file_name().is_none() {
                 return Err("Patch 保存路径无效".into());
             }
-            fs::write(dest_path, output.as_bytes()).map_err(|e| format!("保存 Patch 失败：{e}"))?;
+            fs::write(dest_path, &output).map_err(|e| format!("保存 Patch 失败：{e}"))?;
         }
-        Ok(output)
+        Ok(String::from_utf8_lossy(&output).into_owned())
     }
 
     pub async fn shelf_import_patch(&self, source_path: &str) -> Result<ShelfEntry, String> {
@@ -644,21 +701,21 @@ impl Git {
         if bytes.len() > MAX_SHELF_PATCH {
             return Err("Patch 文件超过 16 MiB 限制".into());
         }
-        let patch = String::from_utf8(bytes).map_err(|_| "Patch 文件不是 UTF-8 文本".to_string())?;
-        let sections = split_patch_sections(&patch);
+        let sections = split_patch_sections_bytes(&bytes);
         if sections.is_empty() {
             return Err("文件中未找到有效的 Git diff 补丁片段".into());
         }
         let mut files = Vec::with_capacity(sections.len());
         for (path, section) in &sections {
             super::validate_path(path)?;
-            files.push(parse_imported_section(path, section));
+            let preview = String::from_utf8_lossy(section);
+            files.push(parse_imported_section(path, &preview));
         }
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| e.to_string())?
             .as_millis() as u64;
-        let digest = format!("{:x}", Sha256::digest(patch.as_bytes()));
+        let digest = format!("{:x}", Sha256::digest(&bytes));
         let id = format!("{timestamp}-{}", &digest[..12]);
         let name = source
             .file_stem()
@@ -675,7 +732,7 @@ impl Git {
         let dir = shelf_dir(self).await?;
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let file_path = patch_path(self, &id).await?;
-        super::merge::atomic_write(&file_path, patch.as_bytes(), None)?;
+        super::merge::atomic_write(&file_path, &bytes, None)?;
         let mut entries = read_entries(self).await?;
         entries.insert(0, entry.clone());
         write_entries(self, &entries).await?;
@@ -693,9 +750,9 @@ impl Git {
             if dest_path.as_os_str().is_empty() || dest_path.file_name().is_none() {
                 return Err("Patch 保存路径无效".into());
             }
-            fs::write(dest_path, patch.as_bytes()).map_err(|e| format!("保存 Patch 失败：{e}"))?;
+            fs::write(dest_path, &patch).map_err(|e| format!("保存 Patch 失败：{e}"))?;
         }
-        Ok(patch)
+        Ok(String::from_utf8_lossy(&patch).into_owned())
     }
 
     pub async fn apply_worktree_patch(&self, source_path: &str) -> Result<ShelfApplyResult, String> {
@@ -704,8 +761,7 @@ impl Git {
         if bytes.len() > MAX_SHELF_PATCH {
             return Err("Patch 文件超过 16 MiB 限制".into());
         }
-        let patch = String::from_utf8(bytes).map_err(|_| "Patch 文件不是 UTF-8 文本".to_string())?;
-        self.apply_patch_content(&patch).await
+        self.apply_patch_bytes(&bytes).await
     }
 }
 
@@ -802,5 +858,34 @@ mod tests {
             .unwrap();
         assert_eq!(imported.name, "exported");
         assert_eq!(imported.files.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn shelf_preserves_non_utf8_gbk_bytes_and_space_b_paths() {
+        let directory = fixture();
+        let gbk_old: &[u8] = b"\xd6\xd0\xce\xc4\xc4\xda\xc8\xdd\n";
+        let gbk_new: &[u8] = b"\xd6\xd0\xce\xc4\xd0\xde\xb8\xc4\n";
+        fs::create_dir_all(directory.path().join("dir b")).unwrap();
+        let target = directory.path().join("dir b/gbk.txt");
+        fs::write(&target, gbk_old).unwrap();
+        run(directory.path(), &["add", "dir b/gbk.txt"]);
+        run(directory.path(), &["commit", "-m", "add gbk file"]);
+
+        fs::write(&target, gbk_new).unwrap();
+        let git = Git::open(directory.path().to_str().unwrap(), None)
+            .await
+            .unwrap();
+        let saved = git
+            .shelf_save("gbk test", vec![], true)
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&target).unwrap(), gbk_old);
+
+        let applied = git
+            .shelf_apply(&saved.id, vec!["dir b/gbk.txt".into()], true)
+            .await
+            .unwrap();
+        assert!(!applied.conflicts);
+        assert_eq!(fs::read(&target).unwrap(), gbk_new);
     }
 }

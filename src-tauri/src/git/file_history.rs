@@ -238,7 +238,7 @@ impl Git {
             return Err("代码选区行号范围无效".into());
         }
         let revision = self.resolve_commit(revision.unwrap_or("HEAD")).await?;
-        let format = format!("--format=%x00{LOG_FORMAT}%x00");
+        let format = format!("--format=%x1e{LOG_FORMAT}");
         let range_spec = format!("{start_line},{end_line}:{path}");
         let text = self
             .text(&[
@@ -252,24 +252,21 @@ impl Git {
                 &revision,
             ])
             .await?;
-        let fields: Vec<_> = text
-            .split('\0')
-            .map(|s| s.trim_matches(['\r', '\n']))
-            .filter(|s| !s.is_empty())
-            .collect();
         let mut entries = Vec::new();
-        let mut cursor = 0;
-        while cursor + 7 <= fields.len() {
-            if validate_hash(fields[cursor]).is_ok() {
-                let commit = parse_commit(&fields[cursor..cursor + 7])?;
+        for record in text.split('\x1e').skip(1) {
+            let mut fields: Vec<&str> = record.split('\0').take(7).collect();
+            if fields.len() < 7 {
+                continue;
+            }
+            fields[0] = fields[0].trim_matches(['\r', '\n']);
+            fields[6] = fields[6].trim_end_matches(['\r', '\n']);
+            if validate_hash(fields[0]).is_ok() {
+                let commit = parse_commit(&fields)?;
                 entries.push(FileHistoryEntry {
                     commit,
                     path: path.to_owned(),
                     old_path: None,
                 });
-                cursor += 7;
-            } else {
-                cursor += 1;
             }
         }
         Ok(FileHistory {
@@ -398,7 +395,7 @@ impl Git {
 
         for path in &candidate_paths {
             let ls = self
-                .text(&["ls-tree", "-z", parent_hash, "--", path])
+                .text(&["--literal-pathspecs", "ls-tree", "-z", parent_hash, "--", path])
                 .await?;
             let record = ls.split_terminator('\0').next().unwrap_or_default();
             if let Some((meta, listed_path)) = record.split_once('\t') {
@@ -415,9 +412,13 @@ impl Git {
                 .await?
                 .checked()?;
             } else {
-                self.execute_with_env(&["update-index", "--force-remove", "--", path], None, &env)
-                    .await?
-                    .checked()?;
+                self.execute_with_env(
+                    &["--literal-pathspecs", "update-index", "--force-remove", "--", path],
+                    None,
+                    &env,
+                )
+                .await?
+                .checked()?;
             }
         }
 
@@ -614,9 +615,11 @@ impl Git {
                 .code
                 == 0;
             if exists_in_new {
-                self.bytes(&["checkout", &new_tip, "--", changed]).await?;
+                self.bytes(&["--literal-pathspecs", "checkout", &new_tip, "--", changed])
+                    .await?;
             } else {
-                self.bytes(&["rm", "-f", "--quiet", "--", changed]).await?;
+                self.bytes(&["--literal-pathspecs", "rm", "-f", "--quiet", "--", changed])
+                    .await?;
             }
         }
 

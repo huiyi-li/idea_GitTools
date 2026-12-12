@@ -254,38 +254,39 @@ pub(super) async fn access_token(
     let refresh = current
         .refresh_token
         .as_deref()
-        .ok_or("网页登录已过期，请重新登录")?;
-    let mut fields = vec![
-        ("client_id", current.client_id.as_str()),
-        ("grant_type", "refresh_token"),
-        ("refresh_token", refresh),
-    ];
-    if current.provider == Provider::Gitlab {
-        fields.push(("redirect_uri", REDIRECT_URI));
-    }
-    let value = post(
-        client,
-        &endpoint(&current.server, current.provider, false),
-        &fields,
-    )
-    .await?;
-    let updated = credential(
-        current.provider,
-        &current.server,
-        &current.client_id,
-        &value,
-    )?;
-    let token = updated.access_token.clone();
-    let serialized = format!(
-        "{CREDENTIAL_PREFIX}{}",
-        serde_json::to_string(&updated).map_err(|_| "无法编码授权凭据")?
-    );
+        .ok_or("网页登录已过期，请重新登录")?
+        .to_owned();
+    let client = client.clone();
     let store = store.clone();
     let id = account.id.clone();
-    tokio::task::spawn_blocking(move || store.replace_token(&id, &stored, &serialized))
-        .await
-        .map_err(|_| "保存续期凭据失败")??;
-    Ok(token)
+    let provider = current.provider;
+    let server = current.server.clone();
+    let client_id = current.client_id.clone();
+    // Run refresh + persist in a detached task so cancelling a single read request
+    // cannot drop a rotated refresh token before it is saved.
+    tokio::spawn(async move {
+        let mut fields = vec![
+            ("client_id", client_id.as_str()),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh.as_str()),
+        ];
+        if provider == Provider::Gitlab {
+            fields.push(("redirect_uri", REDIRECT_URI));
+        }
+        let value = post(&client, &endpoint(&server, provider, false), &fields).await?;
+        let updated = credential(provider, &server, &client_id, &value)?;
+        let token = updated.access_token.clone();
+        let serialized = format!(
+            "{CREDENTIAL_PREFIX}{}",
+            serde_json::to_string(&updated).map_err(|_| "无法编码授权凭据")?
+        );
+        tokio::task::spawn_blocking(move || store.replace_token(&id, &stored, &serialized))
+            .await
+            .map_err(|_| "保存续期凭据失败")??;
+        Ok(token)
+    })
+    .await
+    .map_err(|_| "续期登录凭据失败".to_owned())?
 }
 
 impl Logins {

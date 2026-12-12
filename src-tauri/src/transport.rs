@@ -277,6 +277,7 @@ async fn run(
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     command
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_MERGE_AUTOEDIT", "no")
         .env("GCM_INTERACTIVE", "auto")
         .env("GIT_ASKPASS", &executable)
         .env("SSH_ASKPASS", &executable)

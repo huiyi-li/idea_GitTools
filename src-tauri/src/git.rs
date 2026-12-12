@@ -125,11 +125,12 @@ impl Git {
     pub(crate) async fn git_dir(&self) -> Result<&PathBuf, String> {
         self.git_dir_cache
             .get_or_try_init(|| async {
-                Ok(PathBuf::from(
+                let raw = PathBuf::from(
                     self.text(&["rev-parse", "--absolute-git-dir"])
                         .await?
                         .trim(),
-                ))
+                );
+                Ok(raw.canonicalize().unwrap_or(raw))
             })
             .await
     }
@@ -626,14 +627,13 @@ impl Git {
                 }
                 let remote = parts[0].starts_with("refs/remotes/");
                 let (ahead, behind) = parse_tracking(parts[4]);
+                let prefix = if remote {
+                    "refs/remotes/"
+                } else {
+                    "refs/heads/"
+                };
                 Some(Branch {
-                    name: parts[0]
-                        .trim_start_matches(if remote {
-                            "refs/remotes/"
-                        } else {
-                            "refs/heads/"
-                        })
-                        .into(),
+                    name: parts[0].strip_prefix(prefix).unwrap_or(parts[0]).into(),
                     full: parts[0].into(),
                     hash: parts[1].into(),
                     current: parts[2] == "*",
