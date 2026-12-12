@@ -11,10 +11,18 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/@codemirror/') || id.includes('node_modules/@lezer/')) {
+          const normalized = id.replace(/\\/g, '/');
+          if (
+            normalized.includes('node_modules/@codemirror/state/') ||
+            normalized.includes('node_modules/@codemirror/view/') ||
+            normalized.includes('node_modules/@codemirror/commands/') ||
+            normalized.includes('node_modules/@codemirror/language/') ||
+            normalized.includes('node_modules/@lezer/common/') ||
+            normalized.includes('node_modules/@lezer/highlight/')
+          ) {
             return 'codemirror';
           }
-          if (id.includes('node_modules/preact/')) {
+          if (normalized.includes('node_modules/preact/')) {
             return 'preact';
           }
         },

@@ -804,7 +804,7 @@ impl Git {
             return Ok(());
         }
         validate_hash(&request.hash)?;
-        let original = self.status().await?.stashes;
+        let original = self.stashes().await?;
         if expected.is_some_and(|expected| expected != original) {
             return Err("储藏列表已改变，请重新选择后执行".into());
         }
@@ -825,14 +825,13 @@ impl Git {
             self.bytes(&args).await?;
         }
         if matches!(request.action.as_str(), "drop" | "pop") {
-            let status = self.status().await?;
-            if status.stashes != original {
+            let stashes = self.stashes().await?;
+            if stashes != original {
                 return Err(
                     "Stash 列表已改变，已应用的修改保留在工作区，请刷新后核对再删除 Stash".into(),
                 );
             }
-            let stash = status
-                .stashes
+            let stash = stashes
                 .iter()
                 .find(|stash| stash.reference == reference && stash.hash == request.hash)
                 .ok_or("Stash 列表已改变，请刷新")?;
@@ -852,7 +851,7 @@ impl Git {
     }
 
     pub(crate) async fn clear_stashes(&self, expected: Vec<Stash>) -> Result<(), String> {
-        if self.status().await?.stashes != expected {
+        if self.stashes().await? != expected {
             return Err("储藏列表已改变，请重新读取后确认清空".into());
         }
         if let Some(top) = expected.first() {
@@ -869,20 +868,19 @@ impl Git {
         }
         self.bytes(&["check-ref-format", "--branch", &request.name])
             .await?;
-        let status = self.status().await?;
+        let (repository, stashes) = tokio::try_join!(self.repository(), self.stashes())?;
         if request
             .expected_stashes
-            .is_some_and(|expected| expected != status.stashes)
+            .is_some_and(|expected| expected != stashes)
         {
             return Err("储藏列表已改变，请重新选择后执行".into());
         }
-        if status.repository.head != request.expected_head
-            || status.repository.branch != request.expected_branch
+        if repository.head != request.expected_head
+            || repository.branch != request.expected_branch
         {
             return Err("当前分支或 HEAD 已改变，请重新读取储藏预览".into());
         }
-        if !status
-            .stashes
+        if !stashes
             .iter()
             .any(|stash| stash.hash == request.hash && stash.reference == request.reference)
         {
@@ -890,7 +888,7 @@ impl Git {
         }
         self.bytes(&["stash", "branch", &request.name, &request.hash])
             .await?;
-        if self.status().await?.stashes != status.stashes {
+        if self.stashes().await? != stashes {
             return Err("分支已创建且储藏已应用，储藏列表已改变，请刷新核对后手动删除储藏".into());
         }
         self.edit_stash(StashEdit {
@@ -908,9 +906,8 @@ impl Git {
     pub(crate) async fn stash_files(&self, hash: &str) -> Result<Vec<StashFile>, String> {
         validate_hash(hash)?;
         if !self
-            .status()
+            .stashes()
             .await?
-            .stashes
             .iter()
             .any(|stash| stash.hash == hash)
         {

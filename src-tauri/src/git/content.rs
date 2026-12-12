@@ -409,6 +409,22 @@ impl Git {
             }
         }
         let bytes = self.bytes(&["cat-file", "blob", hash]).await?;
+        if bytes.len() > 64 * 1024 {
+            let path = path.to_owned();
+            let revision = revision.map(str::to_owned);
+            let preferred = preferred_encoding.map(str::to_owned);
+            return tokio::task::spawn_blocking(move || {
+                FileSnapshot::from_bytes_with_encoding(
+                    &path,
+                    revision.as_deref(),
+                    &bytes,
+                    allow_large,
+                    preferred.as_deref(),
+                )
+            })
+            .await
+            .map_err(|_| "解析文件内容失败".into());
+        }
         Ok(FileSnapshot::from_bytes_with_encoding(
             path,
             revision,
@@ -472,40 +488,48 @@ impl Git {
         if self.binary_path(path, None).await? {
             return Ok(file);
         }
-        let mut reader = std::fs::File::open(&absolute).map_err(|error| error.to_string())?;
-        let mut bytes = Vec::new();
-        Read::by_ref(&mut reader)
-            .take(PROBE_SIZE as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
-        if binary_bytes(&bytes) {
-            return Ok(file);
-        }
-        if metadata.len() > MAX_LARGE_FILE as u64
-            || (metadata.len() > MAX_FILE as u64 && !allow_large)
-        {
-            file.state = SnapshotState::TooLarge;
-            file.large = true;
-            file.can_load = metadata.len() <= MAX_LARGE_FILE as u64;
-            file.reason = if file.can_load {
-                "文件超过自动加载阈值，可按需加载大文件"
-            } else {
-                "文件超过 10 MiB，请使用外部工具处理"
+        let file_len = metadata.len();
+        let path_owned = path.to_owned();
+        let preferred = preferred_encoding.map(str::to_owned);
+        tokio::task::spawn_blocking(move || -> Result<FileSnapshot, String> {
+            let mut reader =
+                std::fs::File::open(&absolute).map_err(|error| error.to_string())?;
+            let mut bytes = Vec::new();
+            Read::by_ref(&mut reader)
+                .take(PROBE_SIZE as u64)
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())?;
+            if binary_bytes(&bytes) {
+                return Ok(file);
             }
-            .into();
-            return Ok(file);
-        }
-        Read::by_ref(&mut reader)
-            .take(MAX_LARGE_FILE as u64 + 1 - bytes.len() as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
-        Ok(FileSnapshot::from_bytes_with_encoding(
-            path,
-            None,
-            &bytes,
-            allow_large,
-            preferred_encoding,
-        ))
+            if file_len > MAX_LARGE_FILE as u64
+                || (file_len > MAX_FILE as u64 && !allow_large)
+            {
+                file.state = SnapshotState::TooLarge;
+                file.large = true;
+                file.can_load = file_len <= MAX_LARGE_FILE as u64;
+                file.reason = if file.can_load {
+                    "文件超过自动加载阈值，可按需加载大文件"
+                } else {
+                    "文件超过 10 MiB，请使用外部工具处理"
+                }
+                .into();
+                return Ok(file);
+            }
+            Read::by_ref(&mut reader)
+                .take(MAX_LARGE_FILE as u64 + 1 - bytes.len() as u64)
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())?;
+            Ok(FileSnapshot::from_bytes_with_encoding(
+                &path_owned,
+                None,
+                &bytes,
+                allow_large,
+                preferred.as_deref(),
+            ))
+        })
+        .await
+        .map_err(|_| "读取工作区文件失败")?
     }
 }
 

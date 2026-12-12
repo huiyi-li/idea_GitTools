@@ -139,11 +139,7 @@ impl Git {
         if discard && preview.area != "unstaged" {
             return Err("请在未暂存区域放弃修改".into());
         }
-        let index_path = self.root.join(
-            self.text(&["rev-parse", "--git-path", "index"])
-                .await?
-                .trim(),
-        );
+        let index_path = self.index_path().await?;
         let transaction = super::super::merge::IndexTransaction::new(&index_path)?;
         let fresh = self.preview_hunks(&preview.path, &preview.area).await?;
         if fresh != preview {
@@ -185,10 +181,21 @@ impl Git {
         };
         let source = if discard {
             if path.exists() {
-                let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-                if bytes.len() > content::MAX_LARGE_FILE {
-                    return Err("文件超过按行操作限制".into());
-                }
+                let read_path = path.clone();
+                let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+                    use std::io::Read;
+                    let file = std::fs::File::open(&read_path).map_err(|e| e.to_string())?;
+                    let mut bytes = Vec::new();
+                    file.take((content::MAX_LARGE_FILE + 1) as u64)
+                        .read_to_end(&mut bytes)
+                        .map_err(|e| e.to_string())?;
+                    if bytes.len() > content::MAX_LARGE_FILE {
+                        return Err("文件超过按行操作限制".into());
+                    }
+                    Ok(bytes)
+                })
+                .await
+                .map_err(|_| "读取文件失败")??;
                 let hash = self
                     .execute(
                         &[

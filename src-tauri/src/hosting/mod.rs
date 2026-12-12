@@ -42,14 +42,25 @@ impl Hosting {
     }
 
     async fn session(&self, account_id: String) -> Result<Api, String> {
+        if let Some((account, stored)) = self.store.cached_session(&account_id) {
+            if let Some(token) = oauth::try_cached_access_token(&account, &stored)? {
+                let server = api::normalize_server(&account.server)?;
+                return Ok(Api {
+                    client: self.client.clone(),
+                    provider: account.provider,
+                    server,
+                    token,
+                });
+            }
+        }
         let store = self.store.clone();
-        let _guard = tokio::task::spawn_blocking(move || store.session_guard())
-            .await
-            .map_err(|_| "读取账户失败")??;
-        let store = self.store.clone();
-        let (account, token) = tokio::task::spawn_blocking(move || store.session(&account_id))
-            .await
-            .map_err(|_| "读取账户失败")??;
+        let (_guard, account, token) = tokio::task::spawn_blocking(move || {
+            let guard = store.session_guard()?;
+            let (account, token) = store.session(&account_id)?;
+            Ok::<_, String>((guard, account, token))
+        })
+        .await
+        .map_err(|_| "读取账户失败")??;
         let server = api::normalize_server(&account.server)?;
         let token = oauth::access_token(&self.client, &self.store, &account, token).await?;
         Ok(Api {

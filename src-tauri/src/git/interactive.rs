@@ -99,11 +99,7 @@ impl Git {
             return Err("分支或提交范围已改变，请重新读取计划".into());
         }
         validate_entries(&preview, &entries)?;
-        let directory = PathBuf::from(
-            self.text(&["rev-parse", "--absolute-git-dir"])
-                .await?
-                .trim(),
-        );
+        let directory = self.git_dir().await?.clone();
         let path = directory.join("ideagittool-interactive.json");
         let mut file = tempfile::NamedTempFile::new_in(&directory).map_err(|e| e.to_string())?;
         file.write_all(
@@ -150,11 +146,7 @@ impl Git {
     }
 
     pub(super) async fn interactive_environment(&self) -> Result<Vec<(String, String)>, String> {
-        let directory = PathBuf::from(
-            self.text(&["rev-parse", "--absolute-git-dir"])
-                .await?
-                .trim(),
-        );
+        let directory = self.git_dir().await?.clone();
         let path = directory.join("ideagittool-interactive.json");
         let mut environment = vec![("GIT_EDITOR".into(), "true".into())];
         let rebase = directory.join("rebase-merge");

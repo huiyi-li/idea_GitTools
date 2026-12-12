@@ -1,8 +1,9 @@
 use super::models::Account;
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 pub trait Credentials: Send + Sync {
     fn get(&self, id: &str) -> Result<Option<String>, String>;
@@ -58,6 +59,7 @@ impl Credentials for NativeCredentials {
 pub struct AccountStore {
     directory: PathBuf,
     credentials: Arc<dyn Credentials>,
+    cache: RwLock<HashMap<String, (Account, String)>>,
 }
 
 impl AccountStore {
@@ -65,6 +67,23 @@ impl AccountStore {
         Self {
             directory,
             credentials,
+            cache: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn cached_session(&self, id: &str) -> Option<(Account, String)> {
+        self.cache.read().ok()?.get(id).cloned()
+    }
+
+    fn cache_put(&self, account: Account, token: String) {
+        if let Ok(mut guard) = self.cache.write() {
+            guard.insert(account.id.clone(), (account, token));
+        }
+    }
+
+    fn cache_remove(&self, id: &str) {
+        if let Ok(mut guard) = self.cache.write() {
+            guard.remove(id);
         }
     }
 
@@ -132,11 +151,13 @@ impl AccountStore {
             .credentials
             .get(id)?
             .ok_or("账户凭据已失效，请重新登录")?;
+        self.cache_put(account.clone(), token.clone());
         Ok((account, token))
     }
 
     pub fn save(&self, account: Account, token: &str) -> Result<Account, String> {
         let _lock = self.lock()?;
+        self.cache_remove(&account.id);
         let mut accounts = self.read()?;
         let old_token = self.credentials.get(&account.id)?;
         self.credentials.set(&account.id, token)?;
@@ -150,21 +171,29 @@ impl AccountStore {
             rollback.map_err(|_| "保存账户失败，恢复凭据也失败，请重新登录".to_owned())?;
             return Err(error);
         }
+        self.cache_put(account.clone(), token.to_owned());
         Ok(account)
     }
 
     pub fn replace_token(&self, id: &str, expected: &str, token: &str) -> Result<(), String> {
         let _lock = self.lock()?;
-        if !self.read()?.iter().any(|account| account.id == id)
-            || self.credentials.get(id)?.as_deref() != Some(expected)
-        {
+        self.cache_remove(id);
+        let accounts = self.read()?;
+        let account = accounts
+            .into_iter()
+            .find(|account| account.id == id)
+            .ok_or("账户凭据已经变化，请重新登录")?;
+        if self.credentials.get(id)?.as_deref() != Some(expected) {
             return Err("账户凭据已经变化，请重新登录".into());
         }
-        self.credentials.set(id, token)
+        self.credentials.set(id, token)?;
+        self.cache_put(account, token.to_owned());
+        Ok(())
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let _lock = self.lock()?;
+        self.cache_remove(id);
         let accounts = self.read()?;
         let token = self.credentials.get(id)?;
         self.credentials.delete(id)?;

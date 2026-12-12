@@ -145,6 +145,25 @@ impl Git {
             .await
     }
 
+    pub(crate) async fn index_path(&self) -> Result<PathBuf, String> {
+        Ok(self.git_dir().await?.join("index"))
+    }
+
+    pub(crate) async fn stashes(&self) -> Result<Vec<Stash>, String> {
+        let stash_data = self
+            .text(&["stash", "list", "-z", "--format=%gd%x00%H%x00%gs"])
+            .await?;
+        let parts: Vec<_> = stash_data.split_terminator('\0').collect();
+        Ok(parts
+            .chunks_exact(3)
+            .map(|p| Stash {
+                reference: p[0].into(),
+                hash: p[1].into(),
+                message: p[2].into(),
+            })
+            .collect())
+    }
+
     pub async fn start_watching(&mut self) -> Result<(), String> {
         let Some(app) = self.app.clone() else {
             return Ok(());
@@ -862,19 +881,25 @@ impl Git {
         } else {
             normalized
         };
-        let write_encoding = requested.unwrap_or(if current.state == SnapshotState::Missing {
-            encoding::DEFAULT_ENCODING
-        } else {
-            &current.encoding
-        });
-        let encoded = encoding::encode_text(&output, write_encoding)?;
-        if encoded.len() > content::MAX_LARGE_FILE {
-            return Err("文件超过编辑大小限制".into());
-        }
-        if let Some(parent) = file_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        merge::atomic_write(&file_path, &encoded, None)?;
+        let write_encoding = requested
+            .unwrap_or(if current.state == SnapshotState::Missing {
+                encoding::DEFAULT_ENCODING
+            } else {
+                &current.encoding
+            })
+            .to_owned();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let encoded = encoding::encode_text(&output, &write_encoding)?;
+            if encoded.len() > content::MAX_LARGE_FILE {
+                return Err("文件超过编辑大小限制".into());
+            }
+            if let Some(parent) = file_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            merge::atomic_write(&file_path, &encoded, None)
+        })
+        .await
+        .map_err(|_| "写入文件失败")??;
         let _ = self.local_history_capture(path, "Diff 轻量编辑保存").await;
         Ok(())
     }
@@ -912,17 +937,25 @@ impl Git {
             return Err("Select between 1 and 10,000 files.".into());
         }
         let mut paths = paths;
-        if unstage {
-            for change in self.status().await?.changes {
-                if paths.iter().any(|path| path == &change.path) {
+        let head = if unstage {
+            let status = self.status().await?;
+            let path_set: std::collections::HashSet<&str> =
+                paths.iter().map(String::as_str).collect();
+            let mut extra = Vec::new();
+            for change in status.changes {
+                if path_set.contains(change.path.as_str()) {
                     if let Some(old_path) = change.old_path {
-                        paths.push(old_path);
+                        extra.push(old_path);
                     }
                 }
             }
+            paths.extend(extra);
             paths.sort_unstable();
             paths.dedup();
-        }
+            status.repository.head
+        } else {
+            None
+        };
         if paths.len() > 10_000 {
             return Err("Select between 1 and 10,000 files.".into());
         }
@@ -939,7 +972,6 @@ impl Git {
                 }
             }
         }
-        let head = self.repository().await?.head;
         let mut args = if !unstage {
             vec!["--literal-pathspecs", "add", "-A", "--"]
         } else if head.is_some() {

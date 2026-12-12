@@ -427,12 +427,7 @@ impl Git {
     }
 
     async fn records_path(&self) -> Result<PathBuf, String> {
-        Ok(PathBuf::from(
-            self.text(&["rev-parse", "--absolute-git-dir"])
-                .await?
-                .trim(),
-        )
-        .join("ideagittool-operations.json"))
+        Ok(self.git_dir().await?.join("ideagittool-operations.json"))
     }
 
     async fn operation_records(&self) -> Result<Vec<OperationRecord>, String> {
@@ -846,11 +841,7 @@ impl Git {
                 self.save_record(record).await?;
             }
         }
-        let dir = PathBuf::from(
-            self.text(&["rev-parse", "--absolute-git-dir"])
-                .await?
-                .trim(),
-        );
+        let dir = self.git_dir().await?.clone();
         let read = |path: PathBuf| {
             fs::read_to_string(path)
                 .ok()

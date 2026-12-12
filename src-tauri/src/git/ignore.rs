@@ -166,11 +166,7 @@ impl Git {
             if preview.path.is_empty() || preview.tracked_count == 0 {
                 return Err("请选择已跟踪的文件或目录".into());
             }
-            let index = self.root.join(
-                self.text(&["rev-parse", "--git-path", "index"])
-                    .await?
-                    .trim(),
-            );
+            let index = self.index_path().await?;
             let transaction = super::merge::IndexTransaction::new(&index)?;
             if self.read_ignore(&preview.path).await? != preview {
                 return Err("文件索引或忽略规则已改变，请重新检查路径".into());

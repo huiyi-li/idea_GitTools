@@ -210,6 +210,27 @@ async fn save(
         .map_err(|_| "保存账户失败")?
 }
 
+pub(super) fn try_cached_access_token(
+    account: &Account,
+    stored: &str,
+) -> Result<Option<String>, String> {
+    let Some(data) = stored.strip_prefix(CREDENTIAL_PREFIX) else {
+        return Ok(Some(stored.to_owned()));
+    };
+    let current: Credential =
+        serde_json::from_str(data).map_err(|_| "网页登录凭据损坏，请重新登录")?;
+    if current.provider != account.provider || current.server != account.server {
+        return Err("网页登录凭据与平台不匹配，请重新登录".into());
+    }
+    if current
+        .expires_at
+        .is_none_or(|expires| expires > now().saturating_add(60))
+    {
+        return Ok(Some(current.access_token));
+    }
+    Ok(None)
+}
+
 pub(super) async fn access_token(
     client: &Client,
     store: &Arc<AccountStore>,

@@ -193,12 +193,6 @@ impl Git {
             return Err("请选择 1 到 10,000 个文件".into());
         }
         let status = self.status().await?;
-        let index = self.bytes(&["ls-files", "--stage", "-z"]).await?;
-        let indexed = entries(&index)?;
-        let head_files = match &status.repository.head {
-            Some(head) => entries(&self.bytes(&["ls-tree", "-r", "-z", head]).await?)?,
-            None => BTreeMap::new(),
-        };
         let mut selected = BTreeSet::new();
         for path in paths {
             validate_path(&path)?;
@@ -225,6 +219,19 @@ impl Git {
             }
             selected.insert(path);
         }
+        let mut index_args = vec!["--literal-pathspecs", "ls-files", "--stage", "-z", "--"];
+        index_args.extend(selected.iter().map(String::as_str));
+        let (index, head_files) = tokio::try_join!(self.bytes(&index_args), async {
+            match &status.repository.head {
+                Some(head) => {
+                    let mut tree_args = vec!["--literal-pathspecs", "ls-tree", "-r", "-z", head, "--"];
+                    tree_args.extend(selected.iter().map(String::as_str));
+                    entries(&self.bytes(&tree_args).await?)
+                }
+                None => Ok(BTreeMap::new()),
+            }
+        })?;
+        let indexed = entries(&index)?;
         let mut hash = Sha256::new();
         hash.update(self.root_string());
         hash.update(serde_json::to_vec(&status.repository).map_err(|error| error.to_string())?);
@@ -268,11 +275,7 @@ impl Git {
         if request.root != self.root_string() {
             return Err("仓库已改变，请重新获取预览".into());
         }
-        let index_path = self.root.join(
-            self.text(&["rev-parse", "--git-path", "index"])
-                .await?
-                .trim(),
-        );
+        let index_path = self.index_path().await?;
         let transaction = super::merge::IndexTransaction::new(&index_path)?;
         let fresh = self
             .preview_discard(request.paths.clone(), request.mode)
@@ -280,11 +283,7 @@ impl Git {
         if fresh != request {
             return Err("文件或暂存区已改变，请重新获取预览".into());
         }
-        let git_dir = PathBuf::from(
-            self.text(&["rev-parse", "--absolute-git-dir"])
-                .await?
-                .trim(),
-        );
+        let git_dir = self.git_dir().await?.clone();
         let backup = WorktreeBackup::new(&self.root, &git_dir, &fresh.files)?;
         if self.preview_discard(request.paths, request.mode).await? != fresh {
             return Err("文件在备份期间发生变化，请重新获取预览".into());
@@ -297,7 +296,9 @@ impl Git {
                 Ok((file.path.clone(), super::merge::stamp(&path)?))
             })
             .collect::<Result<BTreeMap<_, _>, String>>()?;
-        let indexed = entries(&self.bytes(&["ls-files", "--stage", "-z"]).await?)?;
+        let mut index_args = vec!["--literal-pathspecs", "ls-files", "--stage", "-z", "--"];
+        index_args.extend(fresh.files.iter().map(|f| f.path.as_str()));
+        let indexed = entries(&self.bytes(&index_args).await?)?;
         let restore: Vec<_> = fresh
             .files
             .iter()

@@ -156,11 +156,7 @@ impl Git {
                     Some(crate::transport::remote_url(&request.push_url)?)
                 };
                 // Update both URL sets in one atomic replacement of the local config.
-                let path = self.root.join(
-                    self.text(&["rev-parse", "--git-path", "config"])
-                        .await?
-                        .trim(),
-                );
+                let path = self.common_dir().await?.join("config");
                 let transaction = super::merge::IndexTransaction::new(&path)?;
                 if self
                     .remotes()
@@ -356,10 +352,11 @@ impl Git {
     }
 
     async fn pending_update_path(&self) -> Result<std::path::PathBuf, String> {
-        let dir = self
-            .text(&["rev-parse", "--git-path", "ideagittool-shelf"])
-            .await?;
-        Ok(self.root.join(dir.trim()).join("pending-update.json"))
+        Ok(self
+            .git_dir()
+            .await?
+            .join("ideagittool-shelf")
+            .join("pending-update.json"))
     }
 
     pub(crate) async fn finish_update_project(&self) -> Result<UpdateFinishResult, String> {

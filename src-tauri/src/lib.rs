@@ -470,14 +470,13 @@ async fn open_in_editor(
     let file_path = state.read_git(&root).await?.resolve_worktree_file(&path)?;
     if let Some(line_num) = line.filter(|&l| l > 0) {
         let goto = format!("{}:{line_num}", file_path.to_string_lossy());
-        let mut cmd = std::process::Command::new(if cfg!(windows) { "code.cmd" } else { "code" });
+        let mut cmd = tokio::process::Command::new(if cfg!(windows) { "code.cmd" } else { "code" });
         cmd.args(["--reuse-window", "--goto", &goto]);
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        if cmd.status().is_ok_and(|s| s.success()) {
+        if cmd.status().await.is_ok_and(|s| s.success()) {
             return Ok(());
         }
     }

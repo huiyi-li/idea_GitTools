@@ -198,7 +198,10 @@ impl Git {
         let mut hash = Sha256::new();
         hash.update(self.root_string());
         hash.update(serde_json::to_vec(&status.repository).map_err(|e| e.to_string())?);
-        hash.update(self.bytes(&["ls-files", "--stage", "-z"]).await?);
+        hash.update(
+            self.bytes(&["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path])
+                .await?,
+        );
         super::navigation::hash_path(&mut hash, &self.root.join(path))?;
         hash.update(patch);
         Ok(HunkPreview {
@@ -219,11 +222,7 @@ impl Git {
         if discard && preview.area != "unstaged" {
             return Err("请在未暂存区域放弃修改".into());
         }
-        let index_path = self.root.join(
-            self.text(&["rev-parse", "--git-path", "index"])
-                .await?
-                .trim(),
-        );
+        let index_path = self.index_path().await?;
         let transaction = super::merge::IndexTransaction::new(&index_path)?;
         let fresh = self.preview_hunks(&preview.path, &preview.area).await?;
         if fresh != preview {
@@ -281,8 +280,8 @@ impl Git {
     pub(crate) async fn preview_amend(&self) -> Result<AmendPreview, String> {
         let status = self.status().await?;
         let editing = if status.repository.operation == "rebase" {
-            let directory = self.text(&["rev-parse", "--absolute-git-dir"]).await?;
-            std::fs::read_to_string(Path::new(directory.trim()).join("rebase-merge/done"))
+            let directory = self.git_dir().await?;
+            std::fs::read_to_string(directory.join("rebase-merge/done"))
                 .ok()
                 .and_then(|done| {
                     done.lines()

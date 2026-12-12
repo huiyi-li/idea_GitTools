@@ -136,8 +136,7 @@ impl Git {
     }
 
     async fn operation_id(&self) -> Result<String, String> {
-        let repo = self.repository().await?;
-        let git_dir = self.text(&["rev-parse", "--absolute-git-dir"]).await?;
+        let (repo, git_dir) = tokio::try_join!(self.repository(), self.git_dir())?;
         let mut hash = Sha256::new();
         hash.update(repo.head.unwrap_or_default());
         hash.update(repo.operation);
@@ -153,7 +152,7 @@ impl Git {
             "rebase-apply/onto",
         ] {
             hash.update(name);
-            match File::open(Path::new(git_dir.trim()).join(name)) {
+            match File::open(git_dir.join(name)) {
                 Ok(file) => {
                     let mut bytes = Vec::new();
                     file.take(65537)
@@ -321,38 +320,44 @@ impl Git {
             .and_then(|value| value.parse::<usize>().ok())
             .filter(|size| (3..=1024).contains(size))
             .unwrap_or(7);
-        let directory = PathBuf::from(
-            self.text(&["rev-parse", "--absolute-git-dir"])
-                .await?
-                .trim(),
-        )
-        .join("ideagittool-merge-drafts");
+        let directory = self.git_dir().await?.join("ideagittool-merge-drafts");
         let draft_path = directory.join(format!("{:x}.json", Sha256::digest(path.as_bytes())));
-        let mut progress_notice = String::new();
-        let progress = if let Ok(file) = File::open(&draft_path) {
-            let mut bytes = Vec::new();
-            file.take((MAX_LARGE_FILE * 8 + 1) as u64)
-                .read_to_end(&mut bytes)
-                .map_err(|e| e.to_string())?;
-            let progress = serde_json::from_slice::<Draft>(&bytes)
-                .ok()
-                .filter(|draft| {
-                    draft.entries == entries
-                        && draft.operation_id == operation_id
-                        && validate_progress(&draft.progress, allow_large).is_ok()
-                        && (draft.worktree == worktree
-                            || working.as_ref().is_some_and(|text| {
-                                text.replace("\r\n", "\n") == draft.progress.lines.join("\n")
-                            }))
-                })
-                .map(|draft| draft.progress);
-            if progress.is_none() {
-                progress_notice =
-                    "当前文件内容或冲突来源已变化，已保留磁盘内容，请重新确认处理状态".into();
-            }
-            progress
-        } else {
-            None
+        let (progress, progress_notice) = {
+            let draft_path_clone = draft_path.clone();
+            let entries_clone = entries.clone();
+            let operation_id_clone = operation_id.clone();
+            let worktree_clone = worktree.clone();
+            let working_clone = working.clone();
+            tokio::task::spawn_blocking(move || -> Result<_, String> {
+                if let Ok(file) = File::open(&draft_path_clone) {
+                    let mut bytes = Vec::new();
+                    file.take((MAX_LARGE_FILE * 8 + 1) as u64)
+                        .read_to_end(&mut bytes)
+                        .map_err(|e| e.to_string())?;
+                    let progress = serde_json::from_slice::<Draft>(&bytes)
+                        .ok()
+                        .filter(|draft| {
+                            draft.entries == entries_clone
+                                && draft.operation_id == operation_id_clone
+                                && validate_progress(&draft.progress, allow_large).is_ok()
+                                && (draft.worktree == worktree_clone
+                                    || working_clone.as_ref().is_some_and(|text| {
+                                        text.replace("\r\n", "\n") == draft.progress.lines.join("\n")
+                                    }))
+                        })
+                        .map(|draft| draft.progress);
+                    let notice = if progress.is_none() {
+                        "当前文件内容或冲突来源已变化，已保留磁盘内容，请重新确认处理状态".into()
+                    } else {
+                        String::new()
+                    };
+                    Ok((progress, notice))
+                } else {
+                    Ok((None, String::new()))
+                }
+            })
+            .await
+            .map_err(|_| "读取合并草稿失败")??
         };
         if self.operation_id().await? != operation_id
             || self.unmerged(Some(&path)).await?.get(&path) != Some(&entries)
@@ -360,9 +365,9 @@ impl Git {
         {
             return Err("读取时仓库或文件发生变化，请重试".into());
         }
-        let git_directory = self.text(&["rev-parse", "--absolute-git-dir"]).await?;
+        let git_directory = self.git_dir().await?;
         let revision = |name: &str| {
-            fs::read_to_string(Path::new(git_directory.trim()).join(name))
+            fs::read_to_string(git_directory.join(name))
                 .ok()
                 .map(|value| value.trim().chars().take(8).collect::<String>())
                 .unwrap_or_default()
@@ -451,11 +456,7 @@ impl Git {
         session: &mut MergeSession,
         request: &SaveMerge,
     ) -> Result<(), String> {
-        let index_path = self.root.join(
-            self.text(&["rev-parse", "--git-path", "index"])
-                .await?
-                .trim(),
-        );
+        let index_path = self.index_path().await?;
         let transaction = IndexTransaction::new(&index_path)?;
         let path = checked_path(&self.root, &session.path)?;
         if self.operation_id().await? != session.operation_id

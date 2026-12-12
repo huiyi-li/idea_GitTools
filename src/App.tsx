@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { lazy, Suspense } from 'preact/compat';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { lazy, memo, Suspense } from 'preact/compat';
 import { open, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
 import { UpdateManager, UPDATE_SESSION, readUpdateSession } from './UpdateManager';
@@ -23,16 +23,6 @@ import { changeListPath, readChangeLists, writeChangeLists, type ChangeListGroup
 import { DiffView } from './DiffView';
 import { BackgroundHistoryCapture } from './ui/history-capture';
 import { GitConsolePanel } from './ui/GitConsolePanel';
-import { CloneDialog } from './TransportDialog';
-import { RemoteDialog, TransferDialog } from './RemoteDialog';
-import { RepositoryManager } from './RepositoryManager';
-import { WorktreeDialog } from './WorktreeDialog';
-import { IgnoreDialog } from './IgnoreDialog';
-import { HunkDialog, AmendDialog } from './HunkDialog';
-import { InteractiveRebase } from './InteractiveRebase';
-import { FileHistoryDialog } from './FileHistoryDialog';
-import { LocalHistoryDialog } from './LocalHistoryDialog';
-import { MultiRepositoryDialog } from './MultiRepositoryDialog';
 import { RepositoryWorkspaceDialog, WorkspaceRepositoryBar, type WorkspaceRepositories } from './RepositoryWorkspace';
 import {
   hasPersistedTabsState,
@@ -50,24 +40,16 @@ import {
   type RepositoryTab,
   type WorkspaceMeta,
 } from './state/repositoryTabs';
-import { DiscardDialog, type DiscardMode, type DiscardPreview } from './DiscardDialog';
+import type { DiscardMode, DiscardPreview } from './DiscardDialog';
 import { LogTable } from './LogTable';
 import { LogFilterPanel, EMPTY_FILTERS, type LogFilters } from './LogFilters';
 import { RepositorySidebar, type BranchAction } from './RepositorySidebar';
-import { BranchDialog } from './BranchDialog';
 import { ActionMenu, FileIcon, Icon, Modal, Split, ToolButton } from './ui/controls';
 import { HistoryDialog, historyLabels, type OperationPreview } from './HistoryDialog';
-import { CompareView } from './CompareView';
-import { NavigationDialog } from './navigation/NavigationDialog';
-import { RecoveryDialog } from './navigation/RecoveryDialog';
-import { DiagnosticsDialog } from './DiagnosticsDialog';
-import { SettingsModal } from './SettingsModal';
-import { CommandPalette, type PaletteCommand } from './CommandPalette';
+import type { PaletteCommand } from './CommandPalette';
 import { AppHeader } from './layout/AppHeader';
 import { CommitContextMenu } from './layout/CommitContextMenu';
 import { applySettingsToDocument, useSetting } from './state/settings';
-import { BisectDialog } from './BisectDialog';
-import { SubmoduleDialog } from './SubmoduleDialog';
 import type { NavigationAction, NavigationPreview, NavigationRequest, NavigationResult, OperationRecord, RecoveryOverview } from './navigation/types';
 import './navigation/style.css';
 
@@ -75,6 +57,28 @@ const EMPTY_PAGE: LogPage = { commits: [], hasMore: false };
 const MergeManager = lazy(() => import('./merge/MergeManager'));
 const HostingView = lazy(() => import('./hosting/HostingView'));
 const CommitReviewViewer = lazy(() => import('./review/CommitReviewViewer'));
+const CloneDialog = lazy(() => import('./TransportDialog').then((m) => ({ default: m.CloneDialog })));
+const RemoteDialog = lazy(() => import('./RemoteDialog').then((m) => ({ default: m.RemoteDialog })));
+const TransferDialog = lazy(() => import('./RemoteDialog').then((m) => ({ default: m.TransferDialog })));
+const RepositoryManager = lazy(() => import('./RepositoryManager').then((m) => ({ default: m.RepositoryManager })));
+const WorktreeDialog = lazy(() => import('./WorktreeDialog').then((m) => ({ default: m.WorktreeDialog })));
+const IgnoreDialog = lazy(() => import('./IgnoreDialog').then((m) => ({ default: m.IgnoreDialog })));
+const HunkDialog = lazy(() => import('./HunkDialog').then((m) => ({ default: m.HunkDialog })));
+const AmendDialog = lazy(() => import('./HunkDialog').then((m) => ({ default: m.AmendDialog })));
+const InteractiveRebase = lazy(() => import('./InteractiveRebase').then((m) => ({ default: m.InteractiveRebase })));
+const FileHistoryDialog = lazy(() => import('./FileHistoryDialog').then((m) => ({ default: m.FileHistoryDialog })));
+const LocalHistoryDialog = lazy(() => import('./LocalHistoryDialog').then((m) => ({ default: m.LocalHistoryDialog })));
+const MultiRepositoryDialog = lazy(() => import('./MultiRepositoryDialog').then((m) => ({ default: m.MultiRepositoryDialog })));
+const DiscardDialog = lazy(() => import('./DiscardDialog').then((m) => ({ default: m.DiscardDialog })));
+const BranchDialog = lazy(() => import('./BranchDialog').then((m) => ({ default: m.BranchDialog })));
+const CompareView = lazy(() => import('./CompareView').then((m) => ({ default: m.CompareView })));
+const NavigationDialog = lazy(() => import('./navigation/NavigationDialog').then((m) => ({ default: m.NavigationDialog })));
+const RecoveryDialog = lazy(() => import('./navigation/RecoveryDialog').then((m) => ({ default: m.RecoveryDialog })));
+const DiagnosticsDialog = lazy(() => import('./DiagnosticsDialog').then((m) => ({ default: m.DiagnosticsDialog })));
+const SettingsModal = lazy(() => import('./SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ default: m.CommandPalette })));
+const BisectDialog = lazy(() => import('./BisectDialog').then((m) => ({ default: m.BisectDialog })));
+const SubmoduleDialog = lazy(() => import('./SubmoduleDialog').then((m) => ({ default: m.SubmoduleDialog })));
 type View = 'log' | 'changes';
 type Dialog = { kind: 'branch' | 'stash' | 'shelf'; value: string };
 interface RepositorySession {
@@ -107,7 +111,7 @@ function historySignature(status: Status): string {
   ]);
 }
 
-function ChangeList({
+const ChangeList = memo(function ChangeList({
   changes,
   selected,
   onSelect,
@@ -251,7 +255,7 @@ function ChangeList({
       {!changes.length && <div class="empty small">暂无文件</div>}
     </div>
   );
-}
+});
 
 export function App() {
   const [status, setStatus] = useState<Status | null>(null);
@@ -1383,6 +1387,13 @@ export function App() {
     ];
   }, [showCommandPalette, busy, root, openTabs, recent, status, target?.revision, selected]);
 
+  const otherRecent = useMemo(() => recent.filter((path) => path !== root), [recent, root]);
+  const handleSelectCommit = useCallback((commit: Commit) => setSelected(commit.hash), []);
+  const handleCommitContextMenu = useCallback((commit: Commit, x: number, y: number) => {
+    setSelected(commit.hash);
+    setCommitContext({ commit, x, y });
+  }, []);
+
   function changeView(next: View) {
     setView(next);
     setTarget(null);
@@ -1578,7 +1589,7 @@ export function App() {
                   status={status}
                   branch={branch}
                   busy={!!busy}
-                  recent={recent.filter((path) => path !== root)}
+                  recent={otherRecent}
                   onFilter={(value) => {
                     setBranch(value);
                     setOffset(0);
@@ -1660,8 +1671,8 @@ export function App() {
                         <LogTable
                           commits={page.commits}
                           selected={selected}
-                          onSelect={(commit) => setSelected(commit.hash)}
-                          onContextMenu={(commit, x, y) => { setSelected(commit.hash); setCommitContext({ commit, x, y }); }}
+                          onSelect={handleSelectCommit}
+                          onContextMenu={handleCommitContextMenu}
                         />
                       )}
                       <div class="pagination">
@@ -2037,6 +2048,7 @@ export function App() {
             }
           }} />
       </footer>
+      <Suspense fallback={null}>
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
       {showCommandPalette && (
         <CommandPalette commands={paletteCommands} onClose={() => setShowCommandPalette(false)} />
@@ -2193,6 +2205,7 @@ export function App() {
       {comparisonBranch !== null && (
         <CompareView root={root} branch={comparisonBranch} onClose={() => setComparisonBranch(null)} />
       )}
+      </Suspense>
 
       {(newChangeListDialog || changeListTarget) && (
         <Modal title={changeListTarget ? '移动到 Changelist' : '新建 Changelist'} busy={!!busy} onClose={() => { setNewChangeListDialog(false); setChangeListTarget(null); }}>

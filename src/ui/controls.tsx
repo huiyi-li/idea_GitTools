@@ -1,6 +1,7 @@
 import type { ComponentChildren, JSX, Ref } from 'preact';
 import { createPortal } from 'preact/compat';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { getSetting, resolveEffectiveTheme } from '../state/settings';
 
 const icons = import.meta.glob('./icons/**/*.svg', {
   eager: true,
@@ -8,13 +9,58 @@ const icons = import.meta.glob('./icons/**/*.svg', {
   import: 'default',
 }) as Record<string, string>;
 
+const themeListeners = new Set<() => void>();
+let cachedTheme: 'dark' | 'light' = resolveEffectiveTheme(getSetting('theme'));
+let themeSubscribed = false;
+
+function refreshCachedTheme() {
+  const next = resolveEffectiveTheme(getSetting('theme'));
+  if (next === cachedTheme) return;
+  cachedTheme = next;
+  for (const listener of themeListeners) listener();
+}
+
+function ensureThemeSubscription() {
+  if (themeSubscribed || typeof window === 'undefined') return;
+  themeSubscribed = true;
+  window.addEventListener('ideagittool-settings-changed', refreshCachedTheme);
+  window.addEventListener('storage', refreshCachedTheme);
+  try {
+    const media = window.matchMedia?.('(prefers-color-scheme: light)');
+    media?.addEventListener?.('change', refreshCachedTheme);
+  } catch {
+    // ignore
+  }
+}
+
+function useEffectiveTheme(enabled: boolean): 'dark' | 'light' {
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    cachedTheme = resolveEffectiveTheme(getSetting('theme'));
+    return cachedTheme;
+  });
+  useEffect(() => {
+    if (!enabled) return;
+    ensureThemeSubscription();
+    const sync = () => setTheme(cachedTheme);
+    refreshCachedTheme();
+    sync();
+    themeListeners.add(sync);
+    return () => {
+      themeListeners.delete(sync);
+    };
+  }, [enabled]);
+  return enabled ? theme : cachedTheme;
+}
+
 export function Icon({ name, class: className = '' }: { name: string; class?: string }) {
   const light = icons[`./icons/${name}.svg`];
   const dark = icons[`./icons/${name}_dark.svg`] ?? light;
+  const hasDarkVariant = dark !== light;
+  const theme = useEffectiveTheme(hasDarkVariant);
+  const src = hasDarkVariant && theme === 'dark' ? dark : light;
   return (
     <span class={`ui-icon ${className}`} aria-hidden="true">
-      <img class="icon-light" src={light} alt="" draggable={false} />
-      <img class="icon-dark" src={dark} alt="" draggable={false} />
+      <img src={src} alt="" draggable={false} />
     </span>
   );
 }

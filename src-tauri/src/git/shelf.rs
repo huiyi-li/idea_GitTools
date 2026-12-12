@@ -40,10 +40,7 @@ pub struct ShelfApplyResult {
 }
 
 async fn shelf_dir(git: &Git) -> Result<PathBuf, String> {
-    let raw = git
-        .text(&["rev-parse", "--git-path", "ideagittool-shelf"])
-        .await?;
-    let directory = git.root.join(raw.trim());
+    let directory = git.git_dir().await?.join("ideagittool-shelf");
     match fs::symlink_metadata(&directory) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
         Ok(_) => return Err("Shelf 存储目录不能是符号链接或普通文件".into()),
