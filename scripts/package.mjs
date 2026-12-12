@@ -109,15 +109,19 @@ try {
     const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
     const entries = await readdir(outDir);
     const signTargets = entries.filter(
-      (name) => name.toLowerCase().endsWith('-setup.exe') || name.toLowerCase().endsWith('.msi'),
+      (name) =>
+        name.includes(`_${pkg.version}_`) &&
+        (name.toLowerCase().endsWith('-setup.exe') || name.toLowerCase().endsWith('.msi')),
     );
     if (!signTargets.length) {
       throw new Error(`未在 ${outDir} 找到待签名的安装包`);
     }
     console.log('4/4 使用 Tauri Signer 生成更新签名...');
     for (const fileName of signTargets) {
-      const artifactPath = join(outDir, fileName);
-      await run('npx', ['tauri', 'signer', 'sign', '--app-version', pkg.version, `"${artifactPath}"`], { env });
+      await run('npx', ['tauri', 'signer', 'sign', '--app-version', pkg.version, fileName], {
+        cwd: outDir,
+        env,
+      });
     }
   }
 } catch (error) {

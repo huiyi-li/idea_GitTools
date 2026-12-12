@@ -26,6 +26,9 @@ jobs:
         with:
           toolchain: 1.97.1
           components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
       - name: Select versioned release notes
         shell: bash
         run: |
@@ -48,7 +51,9 @@ jobs:
       - run: npm test
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - name: Install cargo-packager
-        run: cargo install cargo-packager --locked
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager
       - name: Build signed installer and update manifest
         run: npm run package
         env:

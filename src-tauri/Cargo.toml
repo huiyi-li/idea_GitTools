@@ -54,7 +54,7 @@ keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"]
 
 [profile.release]
 codegen-units = 1
-lto = true
+lto = "thin"
 opt-level = "s"
 strip = true
 panic = "abort"

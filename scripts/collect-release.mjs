@@ -31,10 +31,14 @@ async function findPackagerArtifact(matcher) {
 
 try {
   const nsisSource =
-    (await findPackagerArtifact((name) => name.toLowerCase().endsWith('-setup.exe'))) ||
+    (await findPackagerArtifact(
+      (name) => name.includes(`_${configuration.version}_`) && name.toLowerCase().endsWith('-setup.exe'),
+    )) ||
     join(target, `release/bundle/nsis/${configuration.productName}_${configuration.version}_x64-setup.exe`);
   const msiSource =
-    (await findPackagerArtifact((name) => name.toLowerCase().endsWith('.msi'))) ||
+    (await findPackagerArtifact(
+      (name) => name.includes(`_${configuration.version}_`) && name.toLowerCase().endsWith('.msi'),
+    )) ||
     join(target, `release/bundle/msi/${configuration.productName}_${configuration.version}_x64_en-US.msi`);
 
   const files = [
