@@ -453,23 +453,48 @@ impl Git {
                 target_details.body.trim()
             )
         };
+        let target_author_date = format!("@{} +0000", target_details.commit.time);
+        let target_author_env = [
+            ("GIT_AUTHOR_NAME", target_details.commit.author.as_str()),
+            ("GIT_AUTHOR_EMAIL", target_details.commit.email.as_str()),
+            ("GIT_AUTHOR_DATE", target_author_date.as_str()),
+        ];
+
+        let commit_tree = |tree: String,
+                           parent: String,
+                           msg: String,
+                           author_env: Vec<(&'static str, String)>| async move {
+            let env_refs: Vec<(&str, &str)> = author_env
+                .iter()
+                .map(|(k, v)| (*k, v.as_str()))
+                .collect();
+            let out = self
+                .execute_with_env(
+                    &["commit-tree", &tree, "-p", &parent, "-F", "-"],
+                    Some(msg.as_bytes()),
+                    &env_refs,
+                )
+                .await?
+                .checked()?;
+            Ok::<String, String>(String::from_utf8_lossy(&out).trim().to_owned())
+        };
+        let target_env_owned = target_author_env
+            .iter()
+            .map(|(k, v)| (*k, (*v).to_owned()))
+            .collect::<Vec<_>>();
 
         let mut new_tip = match request.action.as_str() {
             "drop-changes" => {
                 if reduced_tree == parent_tree {
                     parent_hash.clone()
                 } else {
-                    self.text(&[
-                        "commit-tree",
-                        &reduced_tree,
-                        "-p",
-                        parent_hash,
-                        "-m",
-                        &orig_message,
-                    ])
+                    commit_tree(
+                        reduced_tree,
+                        parent_hash.clone(),
+                        orig_message,
+                        target_env_owned,
+                    )
                     .await?
-                    .trim()
-                    .to_owned()
                 }
             }
             "extract-changes" => {
@@ -478,43 +503,25 @@ impl Git {
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Extracted changes");
+                    .unwrap_or("Extracted changes")
+                    .to_owned();
                 if reduced_tree == parent_tree {
-                    self.text(&[
-                        "commit-tree",
-                        &target_tree,
-                        "-p",
-                        parent_hash,
-                        "-m",
+                    commit_tree(
+                        target_tree,
+                        parent_hash.clone(),
                         extract_msg,
-                    ])
+                        target_env_owned,
+                    )
                     .await?
-                    .trim()
-                    .to_owned()
                 } else {
-                    let first = self
-                        .text(&[
-                            "commit-tree",
-                            &reduced_tree,
-                            "-p",
-                            parent_hash,
-                            "-m",
-                            &orig_message,
-                        ])
-                        .await?
-                        .trim()
-                        .to_owned();
-                    self.text(&[
-                        "commit-tree",
-                        &target_tree,
-                        "-p",
-                        &first,
-                        "-m",
-                        extract_msg,
-                    ])
-                    .await?
-                    .trim()
-                    .to_owned()
+                    let first = commit_tree(
+                        reduced_tree,
+                        parent_hash.clone(),
+                        orig_message,
+                        target_env_owned.clone(),
+                    )
+                    .await?;
+                    commit_tree(target_tree, first, extract_msg, target_env_owned).await?
                 }
             }
             _ => return Err("不支持的内存提交编辑动作".into()),
@@ -562,18 +569,12 @@ impl Git {
                     desc_details.body.trim()
                 )
             };
-            new_tip = self
-                .text(&[
-                    "commit-tree",
-                    &merged_tree,
-                    "-p",
-                    &new_tip,
-                    "-m",
-                    &desc_msg,
-                ])
-                .await?
-                .trim()
-                .to_owned();
+            let desc_env = vec![
+                ("GIT_AUTHOR_NAME", desc_details.commit.author),
+                ("GIT_AUTHOR_EMAIL", desc_details.commit.email),
+                ("GIT_AUTHOR_DATE", format!("@{} +0000", desc_details.commit.time)),
+            ];
+            new_tip = commit_tree(merged_tree, new_tip, desc_msg, desc_env).await?;
             prev_old = desc;
         }
 
@@ -605,21 +606,25 @@ impl Git {
         ])
         .await?;
 
-        for changed in &head_changed_paths {
-            let exists_in_new = self
-                .execute(
-                    &["cat-file", "-e", &format!("{new_tip}:{changed}")],
-                    None,
-                )
-                .await?
-                .code
-                == 0;
-            if exists_in_new {
-                self.bytes(&["--literal-pathspecs", "checkout", &new_tip, "--", changed])
-                    .await?;
-            } else {
-                self.bytes(&["--literal-pathspecs", "rm", "-f", "--quiet", "--", changed])
-                    .await?;
+        if !head_changed_paths.is_empty() {
+            let mut ls_args = vec!["--literal-pathspecs", "ls-tree", "--name-only", "-z", &new_tip, "--"];
+            ls_args.extend(head_changed_paths.iter().map(String::as_str));
+            let existing_raw = self.text(&ls_args).await?;
+            let existing_set: std::collections::HashSet<&str> =
+                existing_raw.split_terminator('\0').filter(|s| !s.is_empty()).collect();
+            let (to_checkout, to_remove): (Vec<&str>, Vec<&str>) = head_changed_paths
+                .iter()
+                .map(String::as_str)
+                .partition(|p| existing_set.contains(p));
+            if !to_checkout.is_empty() {
+                let mut args = vec!["--literal-pathspecs", "checkout", &new_tip, "--"];
+                args.extend(to_checkout);
+                self.bytes(&args).await?;
+            }
+            if !to_remove.is_empty() {
+                let mut args = vec!["--literal-pathspecs", "rm", "-f", "--quiet", "--"];
+                args.extend(to_remove);
+                self.bytes(&args).await?;
             }
         }
 
@@ -627,7 +632,7 @@ impl Git {
     }
 }
 
-fn decode_path(path: &str) -> Result<String, String> {
+pub(super) fn decode_path(path: &str) -> Result<String, String> {
     if !path.starts_with('"') {
         return Ok(path.into());
     }

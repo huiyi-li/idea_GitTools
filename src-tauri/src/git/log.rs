@@ -61,31 +61,47 @@ impl Git {
         if !query.since.is_empty() && !query.until.is_empty() && query.since > query.until {
             return Err("开始日期应早于或等于结束日期".into());
         }
-        if !query.path.is_empty() {
-            validate_path(&query.path)?;
-        }
+        let normalized_path = if query.path.is_empty() {
+            String::new()
+        } else {
+            let mut p = if cfg!(windows) {
+                query.path.replace('\\', "/")
+            } else {
+                query.path.clone()
+            };
+            while let Some(rest) = p.strip_prefix("./") {
+                p = rest.to_owned();
+            }
+            let trimmed = p.trim_end_matches('/');
+            if trimmed.is_empty() {
+                return Err("Expected a repository-relative file path.".into());
+            }
+            validate_path(trimmed)?;
+            trimmed.to_owned()
+        };
         if !query.revision.is_empty()
             && (!(4..=64).contains(&query.revision.len())
                 || !query.revision.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             return Err("请输入至少 4 位的提交 SHA".into());
         }
-        if self.head().await?.is_none() {
-            return Ok(LogPage {
-                commits: vec![],
-                has_more: false,
-            });
-        }
-        let branch = if query.branch.is_empty() {
-            String::new()
-        } else {
-            self.resolve_commit(&query.branch).await?
-        };
-        let revision = if query.revision.is_empty() {
-            String::new()
-        } else {
-            self.resolve_commit(&query.revision).await?
-        };
+        let (head, branch, revision) = tokio::try_join!(
+            self.head(),
+            async {
+                if query.branch.is_empty() {
+                    Ok(String::new())
+                } else {
+                    self.resolve_commit(&query.branch).await
+                }
+            },
+            async {
+                if query.revision.is_empty() {
+                    Ok(String::new())
+                } else {
+                    self.resolve_commit(&query.revision).await
+                }
+            },
+        )?;
         if !revision.is_empty() && !branch.is_empty() {
             let result = self
                 .execute(&["merge-base", "--is-ancestor", &revision, &branch], None)
@@ -152,14 +168,17 @@ impl Git {
         } else {
             args.push("--topo-order".into());
             if branch.is_empty() {
-                args.extend(["--branches", "--remotes", "--tags", "HEAD"].map(String::from));
+                args.extend(["--branches", "--remotes", "--tags"].map(String::from));
+                if head.is_some() {
+                    args.push("HEAD".into());
+                }
             } else {
                 args.push(branch);
             }
         }
         args.push("--".into());
-        if !query.path.is_empty() {
-            args.push(query.path);
+        if !normalized_path.is_empty() {
+            args.push(normalized_path);
         }
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         let mut commits = parse_commits(&self.bytes(&args).await?)?;

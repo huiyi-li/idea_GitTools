@@ -14,7 +14,15 @@ pub struct RepositoryWatcher {
 fn components(path: &Path) -> Vec<String> {
     path.components().filter_map(|component| match component {
         Component::Normal(name) => Some(if cfg!(windows) { name.to_string_lossy().to_lowercase() } else { name.to_string_lossy().into_owned() }),
-        Component::Prefix(prefix) => Some(prefix.as_os_str().to_string_lossy().replace("\\\\?\\", "").to_lowercase()),
+        Component::Prefix(prefix) => {
+            let raw = prefix.as_os_str().to_string_lossy();
+            let normalized = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{unc}")
+            } else {
+                raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned()
+            };
+            Some(normalized.to_lowercase())
+        }
         _ => None,
     }).collect()
 }
@@ -45,10 +53,16 @@ fn eq_part(os: &OsStr, target: &str) -> bool {
     }
 }
 
+fn is_internal_git_entry(part: &str) -> bool {
+    matches!(
+        part,
+        "ideagittool-local-history" | "ideagittool-shelf" | "ideagittool-merge-drafts"
+    ) || part.starts_with("ideagittool-discard-")
+}
+
 fn relevant_git_relative(first: Option<&str>, third: Option<&str>, last: Option<&str>) -> bool {
-    if first.is_some_and(|part| matches!(part, "ideagittool-local-history" | "ideagittool-shelf"))
-        || (first == Some("worktrees")
-            && third.is_some_and(|part| matches!(part, "ideagittool-local-history" | "ideagittool-shelf")))
+    if first.is_some_and(is_internal_git_entry)
+        || (first == Some("worktrees") && third.is_some_and(is_internal_git_entry))
     {
         return false;
     }
@@ -240,7 +254,15 @@ mod tests {
     #[test]
     fn external_worktree_metadata_is_filtered_without_hiding_real_changes() {
         let roots = vec![components(Path::new("/metadata/custom.git/worktrees/test")), components(Path::new("/metadata/custom.git"))];
-        for path in ["/metadata/custom.git/worktrees/test/ideagittool-local-history/a.json", "/metadata/custom.git/worktrees/test/logs/HEAD", "/metadata/custom.git/worktrees/test/index.lock"] {
+        for path in [
+            "/metadata/custom.git/worktrees/test/ideagittool-local-history/a.json",
+            "/metadata/custom.git/worktrees/test/ideagittool-merge-drafts/draft.json",
+            "/metadata/custom.git/worktrees/test/ideagittool-discard-123/0",
+            "/repo/.git/ideagittool-merge-drafts/draft.json",
+            "/repo/.git/ideagittool-discard-xyz/0",
+            "/metadata/custom.git/worktrees/test/logs/HEAD",
+            "/metadata/custom.git/worktrees/test/index.lock",
+        ] {
             assert!(!relevant_path(Path::new(path), None, &roots), "{path}");
         }
         assert!(relevant_path(Path::new("/metadata/custom.git/worktrees/test/index"), None, &roots));
@@ -249,5 +271,10 @@ mod tests {
         assert!(relevant(&renamed, None, &[]));
         let accessed = notify::Event::new(EventKind::Access(AccessKind::Any)).add_path(PathBuf::from("/repo/file.txt"));
         assert!(!relevant(&accessed, None, &[]));
+        #[cfg(windows)]
+        assert_eq!(
+            components(Path::new(r"\\?\UNC\Server\Share\Repo\src\lib.rs")),
+            components(Path::new(r"\\server\share\repo\src\lib.rs"))
+        );
     }
 }

@@ -499,26 +499,17 @@ impl Git {
         Ok(format!("{:x}", hash.finalize()))
     }
     pub(crate) async fn management(&self) -> Result<Management, String> {
-        let (tags, status, remotes) = tokio::try_join!(
-            self.text(&[
-                "for-each-ref",
-                "--format=%(refname:strip=2)%00%(objectname)%00%(subject)",
-                "refs/tags",
-            ]),
-            self.status(),
-            self.remotes(),
-        )?;
-        let tags = tags
-            .lines()
-            .filter_map(|line| {
-                let fields: Vec<_> = line.splitn(3, '\0').collect();
-                (fields.len() == 3).then(|| Tag {
-                    name: fields[0].into(),
-                    hash: fields[1].into(),
-                    subject: fields[2].into(),
-                })
+        let (status, remotes) = tokio::try_join!(self.status(), self.remotes())?;
+        let mut tags: Vec<Tag> = status
+            .tags
+            .iter()
+            .map(|t| Tag {
+                name: t.name.clone(),
+                hash: t.hash.clone(),
+                subject: t.subject.clone(),
             })
             .collect();
+        tags.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(Management {
             status,
             tags,

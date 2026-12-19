@@ -95,9 +95,24 @@ impl Git {
         base: &str,
         target: &str,
     ) -> Result<BranchComparison, String> {
-        validate_hash(base)?;
-        validate_hash(target)?;
-        let range = format!("{base}...{target}");
+        let base_input = base.trim();
+        let target_input = target.trim();
+        let (base_hash, target_hash) = tokio::try_join!(
+            self.resolve_commit(base_input),
+            self.resolve_commit(target_input),
+        )?;
+        let label_for = |raw: &str, resolved: &str| {
+            if (4..=64).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+                resolved[..resolved.len().min(8)].to_owned()
+            } else {
+                raw.strip_prefix("refs/heads/")
+                    .or_else(|| raw.strip_prefix("refs/remotes/"))
+                    .or_else(|| raw.strip_prefix("refs/tags/"))
+                    .unwrap_or(raw)
+                    .to_owned()
+            }
+        };
+        let range = format!("{base_hash}...{target_hash}");
         let diff_args = [
             "diff",
             "--no-ext-diff",
@@ -105,8 +120,8 @@ impl Git {
             "--name-status",
             "-z",
             "-M",
-            base,
-            target,
+            &base_hash,
+            &target_hash,
             "--",
         ];
         let count_args = ["rev-list", "--left-right", "--count", &range, "--"];
@@ -120,10 +135,10 @@ impl Git {
             return Err("无法读取提交差异数量".into());
         }
         Ok(BranchComparison {
-            base_name: base[..base.len().min(8)].to_owned(),
-            base: base.to_owned(),
-            target: target.to_owned(),
-            target_name: target[..target.len().min(8)].to_owned(),
+            base_name: label_for(base_input, &base_hash),
+            base: base_hash,
+            target_name: label_for(target_input, &target_hash),
+            target: target_hash,
             base_only: counts[0],
             target_only: counts[1],
             changes: parse_name_status(&changes)?,

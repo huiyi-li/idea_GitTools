@@ -835,3 +835,284 @@ async fn image_diff_template_amend_undo_clean_gc_and_lfs_work() {
     let lfs = git.lfs_status().await.unwrap();
     assert!(lfs.tracked_patterns.is_empty());
 }
+
+fn create_dir_link(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_dir(target, link).is_err() {
+        let out = SyncCommand::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn validate_path_and_clean_parser_handle_dotgit_quotes_and_skipped_repos() {
+    for bad in [
+        "",
+        ".",
+        "..",
+        "../outside.txt",
+        "..\\outside.txt",
+        "/abs/path.txt",
+        ".git",
+        ".GIT/config",
+        "sub/.git/hooks/pre-commit",
+        ".git.",
+        ".git ",
+        "git~1/config",
+        "foo\0bar",
+    ] {
+        assert!(super::validate_path(bad).is_err(), "should reject {bad:?}");
+    }
+    #[cfg(windows)]
+    for win_bad in ["C:/outside.txt", "file.txt:zone.identifier"] {
+        assert!(super::validate_path(win_bad).is_err(), "should reject {win_bad:?}");
+    }
+    for good in [
+        ".gitignore",
+        ".gitattributes",
+        ".gitmessage",
+        ".github/workflows/ci.yml",
+        "src/空 格 [x].rs",
+    ] {
+        assert!(super::validate_path(good).is_ok(), "should allow {good:?}");
+    }
+
+    let raw_clean = concat!(
+        "Would remove plain.tmp\r\n",
+        "Would remove build-cache/\n",
+        "Would remove \"dir with \\\"quote\\\"/file\\t1.tmp\"\n",
+        "Would remove \"quoted dir\"/\n",
+        "Would skip repository nested-subrepo/\n",
+        "Would remove .git/config\n",
+    );
+    let parsed = super::parse_clean_entries(raw_clean.as_bytes());
+    assert_eq!(
+        parsed,
+        vec![
+            ("plain.tmp".to_owned(), false),
+            ("build-cache".to_owned(), true),
+            ("dir with \"quote\"/file\t1.tmp".to_owned(), false),
+            ("quoted dir".to_owned(), true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn clean_and_raw_image_guard_symlinks_readonly_trees_and_nested_repos() {
+    let dir = fixture();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_img = outside.path().join("secret.png");
+    let png_bytes: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDRsecret";
+    fs::write(&outside_img, png_bytes).unwrap();
+
+    let link_dir = dir.path().join("linked_out");
+    create_dir_link(outside.path(), &link_dir);
+
+    let git = open(&dir).await;
+
+    // 1. read_raw_image_bytes rejects traversal, .git, and symlink/junction parent escape
+    assert!(git
+        .read_raw_image_bytes(None, "../secret.png", false)
+        .await
+        .is_none());
+    assert!(git
+        .read_raw_image_bytes(None, ".git/HEAD", false)
+        .await
+        .is_none());
+    assert!(git
+        .read_raw_image_bytes(None, "linked_out/secret.png", false)
+        .await
+        .is_none());
+    assert!(git
+        .read_raw_image_bytes(Some("--bad-rev"), "logo.png", false)
+        .await
+        .is_none());
+
+    // Valid image inside worktree works
+    fs::write(dir.path().join("valid.png"), png_bytes).unwrap();
+    assert_eq!(
+        git.read_raw_image_bytes(None, "valid.png", false)
+            .await
+            .as_deref(),
+        Some(png_bytes)
+    );
+
+    // 2. execute_clean refuses traversing through symlink/junction parent into outside dir
+    assert!(git
+        .execute_clean(vec!["linked_out/secret.png".into()])
+        .await
+        .is_err());
+    assert!(outside_img.exists(), "outside file must never be deleted");
+
+    // 3. execute_clean can safely unlink the directory link/junction itself without touching outside target
+    assert_eq!(
+        git.execute_clean(vec!["linked_out".into()]).await.unwrap(),
+        1
+    );
+    assert!(fs::symlink_metadata(&link_dir).is_err());
+    assert!(outside_img.exists(), "outside target must remain intact after unlinking");
+
+    // 4. execute_clean refuses deleting .git and nested Git repositories
+    assert!(git.execute_clean(vec![".git".into()]).await.is_err());
+    let nested_repo = dir.path().join("subrepo");
+    fs::create_dir_all(&nested_repo).unwrap();
+    run(&nested_repo, &["init", "-b", "main"]);
+    fs::write(nested_repo.join("keep.txt"), "keep").unwrap();
+    assert!(git.execute_clean(vec!["subrepo".into()]).await.is_err());
+    assert!(nested_repo.join("keep.txt").exists());
+
+    // 5. execute_clean removes read-only files inside read-only directories (Windows permission edge case)
+    let ro_dir = dir.path().join("ro_tree/nested");
+    fs::create_dir_all(&ro_dir).unwrap();
+    let ro_file = ro_dir.join("locked.bin");
+    fs::write(&ro_file, b"readonly").unwrap();
+    let mut file_perms = fs::metadata(&ro_file).unwrap().permissions();
+    file_perms.set_readonly(true);
+    fs::set_permissions(&ro_file, file_perms).unwrap();
+    #[cfg(windows)]
+    {
+        let mut dir_perms = fs::metadata(&ro_dir).unwrap().permissions();
+        dir_perms.set_readonly(true);
+        let _ = fs::set_permissions(&ro_dir, dir_perms);
+    }
+    assert_eq!(
+        git.execute_clean(vec!["ro_tree".into()]).await.unwrap(),
+        1
+    );
+    assert!(!dir.path().join("ro_tree").exists());
+}
+
+#[tokio::test]
+async fn template_bom_gbk_undo_root_bisect_compare_refs_orphan_log_and_lfs_patterns() {
+    let dir = fixture();
+    let git = open(&dir).await;
+
+    // 1. Commit template with UTF-8 BOM + CRLF and GBK
+    let tpl_path = dir.path().join(".gitmessage");
+    fs::write(&tpl_path, b"\xEF\xBB\xBFfeat: bom header\r\n\r\ndetail\r\n").unwrap();
+    run(dir.path(), &["config", "--local", "commit.template", ".gitmessage"]);
+    let tpl = git.read_commit_template().await.unwrap();
+    assert_eq!(tpl, "feat: bom header\n\ndetail\n");
+
+    let gbk_bytes = crate::git::encoding::encode_text("修复: 中文模板说明\r\n", "GBK").unwrap();
+    fs::write(&tpl_path, gbk_bytes).unwrap();
+    assert_eq!(git.read_commit_template().await.unwrap(), "修复: 中文模板说明\n");
+    fs::remove_file(&tpl_path).unwrap();
+
+    // 2. Undo initial/root commit on branch vs detached HEAD
+    fs::create_dir_all(dir.path().join("sub")).unwrap();
+    fs::write(dir.path().join("sub/first.txt"), "v1\n").unwrap();
+    git.stage(vec!["sub/first.txt".into()], false).await.unwrap();
+    git.commit("root commit").await.unwrap();
+    let root_sha = git.repository().await.unwrap().head.unwrap();
+
+    // Detach HEAD on root commit -> undo must refuse without corrupting HEAD
+    run(dir.path(), &["checkout", "--detach", "HEAD"]);
+    assert!(git.undo_last_commit().await.is_err());
+    assert_eq!(git.repository().await.unwrap().head.as_deref(), Some(root_sha.as_str()));
+
+    // Switch back to main and undo root commit -> unborn main with file still staged
+    run(dir.path(), &["switch", "main"]);
+    let undone = git.undo_last_commit().await.unwrap();
+    assert_eq!(undone, root_sha);
+    let repo_after_undo = git.repository().await.unwrap();
+    assert!(repo_after_undo.head.is_none());
+    assert_eq!(repo_after_undo.branch.as_deref(), Some("main"));
+    let status = git.status().await.unwrap();
+    assert!(status.changes.iter().any(|c| c.path == "sub/first.txt" && c.index == 'A'));
+
+    // Re-commit root + second commit for compare_revisions, bisect guard, and orphan branch log
+    git.commit("root commit").await.unwrap();
+    let c1 = git.repository().await.unwrap().head.unwrap();
+    run(dir.path(), &["tag", "v1.0.0"]);
+
+    fs::write(dir.path().join("sub/first.txt"), "v2\n").unwrap();
+    git.stage(vec!["sub/first.txt".into()], false).await.unwrap();
+    git.commit("second commit").await.unwrap();
+    let c2 = git.repository().await.unwrap().head.unwrap();
+
+    // 3. compare_revisions accepts tags, branch names, rev expressions, and short SHAs
+    let cmp_refs = git.compare_revisions("v1.0.0", "main").await.unwrap();
+    assert_eq!(cmp_refs.base, c1);
+    assert_eq!(cmp_refs.target, c2);
+    assert_eq!(cmp_refs.base_name, "v1.0.0");
+    assert_eq!(cmp_refs.target_name, "main");
+    assert_eq!(cmp_refs.base_only, 0);
+    assert_eq!(cmp_refs.target_only, 1);
+    assert_eq!(cmp_refs.changes.len(), 1);
+
+    let cmp_short = git.compare_revisions(&c1[..7], "HEAD").await.unwrap();
+    assert_eq!(cmp_short.base, c1);
+    assert_eq!(cmp_short.base_name, &c1[..8]);
+    assert_eq!(cmp_short.target_name, "HEAD");
+
+    // 4. Windows backslash / ./ path normalization in log filter + unborn orphan branch log visibility
+    let norm_query = LogQuery {
+        path: if cfg!(windows) {
+            r".\sub\first.txt".into()
+        } else {
+            "./sub/first.txt".into()
+        },
+        ..Default::default()
+    };
+    assert_eq!(git.log(norm_query).await.unwrap().commits.len(), 2);
+
+    run(dir.path(), &["switch", "--orphan", "orphan-docs"]);
+    assert!(git.head().await.unwrap().is_none());
+    let orphan_all = git.log(query()).await.unwrap();
+    assert_eq!(orphan_all.commits.len(), 2);
+    let orphan_main = git
+        .log(LogQuery {
+            branch: "main".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(orphan_main.commits.len(), 2);
+    run(dir.path(), &["switch", "-f", "main"]);
+
+    // 5. Bisect active guard blocks undo_last_commit
+    git.bisect_start(&c2, &c1).await.unwrap();
+    assert!(git.undo_last_commit().await.is_err());
+    git.bisect_reset().await.unwrap();
+
+    // 6. LFS tracked pattern parsing (quoted patterns, comments, -filter overrides, info/attributes)
+    fs::write(
+        dir.path().join(".gitattributes"),
+        concat!(
+            "# comment with filter=lfs\n",
+            "*.psd filter=lfs diff=lfs merge=lfs -text\n",
+            "\"assets/space dir/*.bin\" filter=lfs -text\n",
+            "*.raw filter=lfs -filter=lfs\n",
+            "*.txt text # filter=lfs\n",
+        ),
+    )
+    .unwrap();
+    let info_dir = git.git_dir().await.unwrap().join("info");
+    fs::create_dir_all(&info_dir).unwrap();
+    fs::write(
+        info_dir.join("attributes"),
+        "*.psd filter=lfs\n*.mp4 filter=lfs\n",
+    )
+    .unwrap();
+    let lfs = git.lfs_status().await.unwrap();
+    assert_eq!(
+        lfs.tracked_patterns,
+        vec![
+            "*.psd".to_owned(),
+            "assets/space dir/*.bin".to_owned(),
+            "*.mp4".to_owned(),
+        ]
+    );
+}

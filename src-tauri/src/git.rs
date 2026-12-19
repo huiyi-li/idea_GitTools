@@ -402,10 +402,9 @@ impl Git {
     }
 
     pub async fn preview_clean(&self, include_ignored: bool) -> Result<Vec<CleanEntry>, String> {
-        let untracked_raw = self.bytes(&["-c", "core.quotepath=false", "clean", "-fdn"]).await?;
-        let untracked = parse_clean_entries(&untracked_raw);
         if !include_ignored {
-            return Ok(untracked
+            let untracked_raw = self.bytes(&["clean", "-fdn"]).await?;
+            return Ok(parse_clean_entries(&untracked_raw)
                 .into_iter()
                 .map(|(path, directory)| CleanEntry {
                     path,
@@ -414,9 +413,14 @@ impl Git {
                 })
                 .collect());
         }
-        let untracked_set: std::collections::HashSet<String> =
-            untracked.iter().map(|(path, _)| path.clone()).collect();
-        let all_raw = self.bytes(&["-c", "core.quotepath=false", "clean", "-fdxn"]).await?;
+        let (untracked_raw, all_raw) = tokio::try_join!(
+            self.bytes(&["clean", "-fdn"]),
+            self.bytes(&["clean", "-fdxn"]),
+        )?;
+        let untracked_set: std::collections::HashSet<String> = parse_clean_entries(&untracked_raw)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
         Ok(parse_clean_entries(&all_raw)
             .into_iter()
             .map(|(path, directory)| {
@@ -437,34 +441,76 @@ impl Git {
         if paths.len() > 2000 {
             return Err("单次清理条目过多，请分批处理".into());
         }
-        let mut cleaned = 0usize;
+        let mut normalized = Vec::with_capacity(paths.len());
+        let mut seen = std::collections::HashSet::with_capacity(paths.len());
         for raw_path in paths {
-            let trimmed = raw_path.trim_end_matches('/');
-            validate_path(trimmed)?;
-            let target = self.root.join(trimmed);
-            if let Ok(resolved) = target.canonicalize() {
-                if !resolved.starts_with(&self.root) || resolved == self.root {
-                    return Err(format!("拒绝清理仓库外路径：{trimmed}"));
-                }
-            }
-            let Ok(meta) = std::fs::symlink_metadata(&target) else {
-                continue;
-            };
-            if meta.file_type().is_dir() {
-                std::fs::remove_dir_all(&target).map_err(|e| format!("清理目录 {trimmed} 失败：{e}"))?;
+            let unified = if cfg!(windows) {
+                raw_path.replace('\\', "/")
             } else {
-                #[cfg(windows)]
-                if meta.permissions().readonly() {
-                    let mut perms = meta.permissions();
-                    #[allow(clippy::permissions_set_readonly_false)]
-                    perms.set_readonly(false);
-                    let _ = std::fs::set_permissions(&target, perms);
-                }
-                std::fs::remove_file(&target).map_err(|e| format!("清理文件 {trimmed} 失败：{e}"))?;
+                raw_path
+            };
+            let trimmed = unified.trim_end_matches('/').to_owned();
+            validate_path(&trimmed)?;
+            if seen.insert(trimmed.clone()) {
+                normalized.push(trimmed);
             }
-            cleaned += 1;
         }
-        Ok(cleaned)
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || -> Result<usize, String> {
+            let mut cleaned = 0usize;
+            for trimmed in normalized {
+                let rel = Path::new(&trimmed);
+                let mut ancestor = root.clone();
+                let mut components = rel.components().peekable();
+                while let Some(comp) = components.next() {
+                    if components.peek().is_none() {
+                        break;
+                    }
+                    ancestor.push(comp);
+                    if let Ok(anc_meta) = std::fs::symlink_metadata(&ancestor) {
+                        if is_link_or_reparse(&anc_meta) {
+                            return Err(format!("拒绝通过符号链接目录清理路径：{trimmed}"));
+                        }
+                    }
+                }
+                let target = root.join(rel);
+                if let Some(parent) = target.parent() {
+                    if parent.exists() {
+                        let resolved_parent = parent
+                            .canonicalize()
+                            .map_err(|e| format!("无法校验清理目录 {trimmed}：{e}"))?;
+                        if !resolved_parent.starts_with(&root) {
+                            return Err(format!("拒绝清理仓库外路径：{trimmed}"));
+                        }
+                    }
+                }
+                let Ok(meta) = std::fs::symlink_metadata(&target) else {
+                    continue;
+                };
+                if is_link_or_reparse(&meta) {
+                    clear_readonly(&target, &meta);
+                    unlink_link(&target, &meta)
+                        .map_err(|e| format!("清理链接 {trimmed} 失败：{e}"))?;
+                } else if meta.is_dir() {
+                    if target == root {
+                        return Err("拒绝清理仓库根目录".into());
+                    }
+                    if target.join(".git").exists() {
+                        return Err(format!("拒绝直接清理嵌套 Git 仓库：{trimmed}"));
+                    }
+                    remove_clean_dir_recursive(&target)
+                        .map_err(|e| format!("清理目录 {trimmed} 失败：{e}"))?;
+                } else {
+                    clear_readonly(&target, &meta);
+                    std::fs::remove_file(&target)
+                        .map_err(|e| format!("清理文件 {trimmed} 失败：{e}"))?;
+                }
+                cleaned += 1;
+            }
+            Ok(cleaned)
+        })
+        .await
+        .map_err(|e| format!("清理任务执行失败：{e}"))?
     }
 
     pub async fn remote_prune(&self, remote: &str) -> Result<String, String> {
@@ -503,26 +549,32 @@ impl Git {
     }
 
     pub async fn lfs_status(&self) -> Result<LfsStatus, String> {
-        let version_out = self.execute(&["lfs", "version"], None).await.ok();
-        let (available, version) = match version_out {
+        let git_dir = self.git_dir().await?.clone();
+        let root = self.root.clone();
+        let (version_out, tracked_res) = tokio::join!(
+            self.execute(&["lfs", "version"], None),
+            tokio::task::spawn_blocking(move || {
+                let mut combined = Vec::new();
+                for attr_path in [root.join(".gitattributes"), git_dir.join("info/attributes")] {
+                    if let Ok(meta) = std::fs::metadata(&attr_path) {
+                        if meta.is_file() && meta.len() <= MAX_FILE as u64 {
+                            if let Ok(content) = std::fs::read_to_string(&attr_path) {
+                                combined.push(content);
+                            }
+                        }
+                    }
+                }
+                parse_lfs_tracked_patterns(&combined)
+            }),
+        );
+        let (available, version) = match version_out.ok() {
             Some(out) if out.code == 0 => (
                 true,
                 String::from_utf8_lossy(&out.stdout).trim().to_owned(),
             ),
             _ => (false, String::new()),
         };
-        let tracked_patterns = std::fs::read_to_string(self.root.join(".gitattributes"))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| {
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') || !trimmed.contains("filter=lfs")
-                {
-                    return None;
-                }
-                trimmed.split_whitespace().next().map(str::to_owned)
-            })
-            .collect();
+        let tracked_patterns = tracked_res.unwrap_or_default();
         let files = if available {
             self.execute(&["lfs", "ls-files", "-n"], None)
                 .await
@@ -605,8 +657,8 @@ impl Git {
         if bad == good {
             return Err("Bad and good commits must differ.".into());
         }
-        let status = self.status().await?;
-        if status.repository.operation != "none" || !status.changes.is_empty() {
+        let (repository, changes) = self.worktree_status().await?;
+        if repository.operation != "none" || !changes.is_empty() {
             return Err("Commit or clear local changes before starting Bisect.".into());
         }
         if self.bisect_status().await?.active {
@@ -665,16 +717,25 @@ impl Git {
     }
 
     pub async fn diagnostics(&self) -> Result<Diagnostics, String> {
-        let (status, git_dir, git_version, remotes_text, worktrees_text, autocrlf, commit_gpgsign) =
-            tokio::try_join!(
-                self.status(),
-                self.git_dir(),
-                async { self.text(&["--version"]).await },
-                async { self.text(&["remote"]).await },
-                async { self.text(&["worktree", "list", "--porcelain"]).await },
-                async { self.execute(&["config", "--get", "core.autocrlf"], None).await },
-                async { self.execute(&["config", "--get", "commit.gpgsign"], None).await },
-            )?;
+        let (
+            status,
+            git_dir,
+            git_version,
+            remotes_text,
+            worktrees_text,
+            autocrlf,
+            commit_gpgsign,
+            lfs,
+        ) = tokio::try_join!(
+            self.status(),
+            self.git_dir(),
+            async { self.text(&["--version"]).await },
+            async { self.text(&["remote"]).await },
+            async { self.text(&["worktree", "list", "--porcelain"]).await },
+            async { self.execute(&["config", "--get", "core.autocrlf"], None).await },
+            async { self.execute(&["config", "--get", "commit.gpgsign"], None).await },
+            async { Ok(self.execute(&["lfs", "version"], None).await.ok()) },
+        )?;
         let git_dir = git_dir.to_string_lossy().into_owned();
         let git_version = git_version.trim().to_owned();
         let remote_names = remotes_text
@@ -687,8 +748,7 @@ impl Git {
             .lines()
             .filter(|line| line.starts_with("worktree "))
             .count();
-        let lfs = self.execute(&["lfs", "version"], None).await;
-        let lfs_available = lfs.as_ref().is_ok_and(|output| output.code == 0);
+        let lfs_available = lfs.as_ref().is_some_and(|output| output.code == 0);
         let lfs_files = if lfs_available {
             self.execute(&["lfs", "ls-files", "-n"], None)
                 .await
@@ -778,40 +838,17 @@ impl Git {
         })
     }
 
-    pub async fn status(&self) -> Result<Status, String> {
-        let (git_dir, status_bytes, branch_data, stash_data, tag_data, remote_data) = tokio::try_join!(
-            self.git_dir(),
-            async {
-                self.bytes(&[
-                    "status",
-                    "--porcelain=v2",
-                    "--branch",
-                    "-z",
-                    "--untracked-files=all",
-                ])
-                .await
-            },
-            async {
-                self.text(&[
-                    "for-each-ref",
-                    "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(symref)",
-                    "refs/heads",
-                    "refs/remotes",
-                ])
-                .await
-            },
-            async { self.text(&["stash", "list", "-z", "--format=%gd%x00%H%x00%gs"]).await },
-            async {
-                self.text(&[
-                    "for-each-ref",
-                    "--sort=-creatordate",
-                    "--format=%(refname:strip=2)%00%(objectname)%00%(subject)",
-                    "refs/tags",
-                ])
-                .await
-            },
-            async { self.text(&["remote", "-v"]).await },
-        )?;
+    pub(crate) async fn worktree_status(&self) -> Result<(Repository, Vec<Change>), String> {
+        let (git_dir, status_bytes) = tokio::try_join!(self.git_dir(), async {
+            self.bytes(&[
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "-z",
+                "--untracked-files=all",
+            ])
+            .await
+        })?;
         let (head, branch, changes) = parse_status_v2(&status_bytes)?;
         let repository = Repository {
             root: self.root_string(),
@@ -825,6 +862,34 @@ impl Git {
             branch,
             operation: Self::operation_state(git_dir).into(),
         };
+        Ok((repository, changes))
+    }
+
+    pub async fn status(&self) -> Result<Status, String> {
+        let ((repository, changes), branch_data, stash_data, tag_data, remote_data) =
+            tokio::try_join!(
+                self.worktree_status(),
+                async {
+                    self.text(&[
+                        "for-each-ref",
+                        "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(symref)",
+                        "refs/heads",
+                        "refs/remotes",
+                    ])
+                    .await
+                },
+                async { self.text(&["stash", "list", "-z", "--format=%gd%x00%H%x00%gs"]).await },
+                async {
+                    self.text(&[
+                        "for-each-ref",
+                        "--sort=-creatordate",
+                        "--format=%(refname:strip=2)%00%(objectname)%00%(subject)",
+                        "refs/tags",
+                    ])
+                    .await
+                },
+                async { self.text(&["remote", "-v"]).await },
+            )?;
         let branches = branch_data
             .lines()
             .filter_map(|line| {
@@ -1005,7 +1070,7 @@ impl Git {
                 self.blob_snapshot_with_encoding(Some(&revision), &request.path, allow_large, preferred),
             )?
         } else {
-            let head_for_image = if image_mime.is_some() && !matches!(request.area, Some(DiffArea::Unstaged)) {
+            let head_commit = if !matches!(request.area, Some(DiffArea::Unstaged)) {
                 self.head().await?
             } else {
                 None
@@ -1014,7 +1079,7 @@ impl Git {
                 before_image_source = if matches!(request.area, Some(DiffArea::Unstaged)) {
                     Some((None, request.path.clone(), true))
                 } else {
-                    head_for_image.clone().map(|h| (Some(h), old_path.to_owned(), false))
+                    head_commit.clone().map(|h| (Some(h), old_path.to_owned(), false))
                 };
                 after_image_source = if matches!(request.area, Some(DiffArea::Staged)) {
                     Some((None, request.path.clone(), true))
@@ -1022,6 +1087,7 @@ impl Git {
                     Some((None, request.path.clone(), false))
                 };
             }
+            let head_ref = head_commit.as_deref();
             tokio::try_join!(
                 async {
                     if matches!(request.area, Some(DiffArea::Unstaged)) {
@@ -1031,8 +1097,8 @@ impl Git {
                         } else {
                             Ok(indexed)
                         }
-                    } else if let Some(head) = self.head().await? {
-                        self.blob_snapshot_with_encoding(Some(&head), old_path, allow_large, preferred).await
+                    } else if let Some(head) = head_ref {
+                        self.blob_snapshot_with_encoding(Some(head), old_path, allow_large, preferred).await
                     } else {
                         Ok(FileSnapshot::new(old_path, None, SnapshotState::Missing, &[]))
                     }
@@ -1069,14 +1135,22 @@ impl Git {
         }
         .into();
         let image = if let Some(mime) = image_mime {
+            let skip_before = matches!(before.state, SnapshotState::Missing | SnapshotState::Submodule);
+            let skip_after = matches!(after.state, SnapshotState::Missing | SnapshotState::Submodule);
             let (before_raw, after_raw) = tokio::join!(
                 async {
+                    if skip_before {
+                        return None;
+                    }
                     match before_image_source {
                         Some((rev, path, is_index)) => self.read_raw_image_bytes(rev.as_deref(), &path, is_index).await,
                         None => None,
                     }
                 },
                 async {
+                    if skip_after {
+                        return None;
+                    }
                     match after_image_source {
                         Some((rev, path, is_index)) => self.read_raw_image_bytes(rev.as_deref(), &path, is_index).await,
                         None => None,
@@ -1124,16 +1198,19 @@ impl Git {
         })
     }
 
-    async fn read_raw_image_bytes(
+    pub(crate) async fn read_raw_image_bytes(
         &self,
         revision: Option<&str>,
         path: &str,
         from_index: bool,
     ) -> Option<Vec<u8>> {
+        use std::io::Read;
         const MAX_IMAGE_DIFF: usize = 5 * 1024 * 1024;
+        validate_path(path).ok()?;
         if let Some(rev) = revision {
+            validate_hash(rev).ok()?;
             let spec = format!("{rev}:{path}");
-            let out = self.execute(&["cat-file", "-p", &spec], None).await.ok()?;
+            let out = self.execute(&["cat-file", "blob", &spec], None).await.ok()?;
             if out.code == 0 && !out.stdout.is_empty() && out.stdout.len() <= MAX_IMAGE_DIFF {
                 return Some(out.stdout);
             }
@@ -1141,18 +1218,38 @@ impl Git {
         }
         if from_index {
             let spec = format!(":{path}");
-            let out = self.execute(&["cat-file", "-p", &spec], None).await.ok()?;
+            let out = self.execute(&["cat-file", "blob", &spec], None).await.ok()?;
             if out.code == 0 && !out.stdout.is_empty() && out.stdout.len() <= MAX_IMAGE_DIFF {
                 return Some(out.stdout);
             }
             return None;
         }
-        let target = self.root.join(path);
-        let meta = std::fs::symlink_metadata(&target).ok()?;
-        if !meta.file_type().is_file() || meta.len() == 0 || meta.len() as usize > MAX_IMAGE_DIFF {
-            return None;
-        }
-        std::fs::read(&target).ok()
+        let target = discard::checked_path(&self.root, path).ok()?;
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            let meta = std::fs::symlink_metadata(&target).ok()?;
+            if is_link_or_reparse(&meta)
+                || !meta.file_type().is_file()
+                || meta.len() == 0
+                || meta.len() as usize > MAX_IMAGE_DIFF
+            {
+                return None;
+            }
+            let resolved = target.canonicalize().ok()?;
+            if !resolved.starts_with(&root) {
+                return None;
+            }
+            let mut bytes = Vec::with_capacity(meta.len() as usize);
+            std::fs::File::open(&resolved)
+                .ok()?
+                .take(MAX_IMAGE_DIFF as u64 + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            (!bytes.is_empty() && bytes.len() <= MAX_IMAGE_DIFF).then_some(bytes)
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     #[cfg(test)]
@@ -1275,11 +1372,11 @@ impl Git {
         }
         let mut paths = paths;
         let head = if unstage {
-            let status = self.status().await?;
+            let (repository, changes) = self.worktree_status().await?;
             let path_set: std::collections::HashSet<&str> =
                 paths.iter().map(String::as_str).collect();
             let mut extra = Vec::new();
-            for change in status.changes {
+            for change in changes {
                 if path_set.contains(change.path.as_str()) {
                     if let Some(old_path) = change.old_path {
                         extra.push(old_path);
@@ -1289,7 +1386,7 @@ impl Git {
             paths.extend(extra);
             paths.sort_unstable();
             paths.dedup();
-            status.repository.head
+            repository.head
         } else {
             None
         };
@@ -1381,29 +1478,56 @@ impl Git {
     }
 
     pub async fn read_commit_template(&self) -> Result<String, String> {
+        use std::io::Read;
+        const MAX_TEMPLATE: usize = 64 * 1024;
         let out = self
-            .execute(&["config", "--path", "--get", "commit.template"], None)
+            .execute(&["config", "--path", "--null", "--get", "commit.template"], None)
             .await?;
         if out.code != 0 {
             return Ok(String::new());
         }
-        let raw_path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if raw_path.is_empty() {
+        let raw_bytes = out.stdout.strip_suffix(b"\0").unwrap_or(&out.stdout);
+        let raw_path = String::from_utf8_lossy(raw_bytes)
+            .trim_matches(['\r', '\n'])
+            .to_owned();
+        if raw_path.trim().is_empty() {
             return Ok(String::new());
         }
-        let path = std::path::PathBuf::from(&raw_path);
+        let path = PathBuf::from(&raw_path);
         let resolved = if path.is_absolute() {
             path
         } else {
             self.root.join(path)
         };
-        let Ok(meta) = std::fs::metadata(&resolved) else {
-            return Ok(String::new());
-        };
-        if !meta.is_file() || meta.len() > 64 * 1024 {
-            return Ok(String::new());
-        }
-        Ok(std::fs::read_to_string(&resolved).unwrap_or_default())
+        tokio::task::spawn_blocking(move || {
+            let Ok(meta) = std::fs::metadata(&resolved) else {
+                return Ok(String::new());
+            };
+            if !meta.is_file() || meta.len() > MAX_TEMPLATE as u64 {
+                return Ok(String::new());
+            }
+            let mut bytes = Vec::with_capacity(meta.len() as usize);
+            let Ok(mut file) = std::fs::File::open(&resolved) else {
+                return Ok(String::new());
+            };
+            if file
+                .by_ref()
+                .take(MAX_TEMPLATE as u64 + 1)
+                .read_to_end(&mut bytes)
+                .is_err()
+                || bytes.len() > MAX_TEMPLATE
+                || bytes.contains(&0) && !encoding::has_utf16_bom(&bytes)
+            {
+                return Ok(String::new());
+            }
+            let decoded = match encoding::decode_text(&bytes, None) {
+                Ok(decoded) => decoded.text,
+                Err(_) => return Ok(String::new()),
+            };
+            Ok(decoded.replace("\r\n", "\n"))
+        })
+        .await
+        .map_err(|e| format!("读取提交模板失败：{e}"))?
     }
 
     pub async fn last_commit_message(&self) -> Result<String, String> {
@@ -1418,9 +1542,12 @@ impl Git {
     }
 
     pub async fn undo_last_commit(&self) -> Result<String, String> {
-        let repo = self.repository().await?;
+        let (repo, git_dir) = tokio::try_join!(self.repository(), self.git_dir())?;
         if repo.operation != "none" {
             return Err("当前仓库正处于合并或变基等操作中，无法撤销上次提交".into());
+        }
+        if git_dir.join("BISECT_START").exists() || git_dir.join("BISECT_HEAD").exists() {
+            return Err("当前仓库正处于 Bisect 二分定位中，请先重置 Bisect 再撤销提交".into());
         }
         let Some(head) = repo.head else {
             return Err("当前仓库尚无提交可撤销".into());
@@ -1430,9 +1557,13 @@ impl Git {
             .await?;
         let parents: Vec<_> = ancestry.split_whitespace().skip(1).collect();
         if parents.is_empty() {
-            self.bytes(&["update-ref", "-d", "HEAD"]).await?;
+            let Some(branch) = repo.branch else {
+                return Err("当前处于分离头指针（Detached HEAD）且为根提交，无法撤销上次提交".into());
+            };
+            self.bytes(&["update-ref", "-d", &format!("refs/heads/{branch}"), &head])
+                .await?;
         } else {
-            self.bytes(&["reset", "--soft", "HEAD~1"]).await?;
+            self.bytes(&["reset", "--soft", parents[0]]).await?;
         }
         Ok(head)
     }
@@ -1724,17 +1855,162 @@ pub(crate) fn git_path(path: &Path) -> String {
     }
 }
 
+fn is_dotgit_component(name: &str) -> bool {
+    let trimmed = name.trim_end_matches([' ', '.']);
+    trimmed.eq_ignore_ascii_case(".git") || trimmed.eq_ignore_ascii_case("git~1")
+}
+
 fn validate_path(path: &str) -> Result<(), String> {
     if path.is_empty()
         || path.contains('\0')
-        || Path::new(path)
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
+        || cfg!(windows) && path.contains(':')
+        || path
+            .split(['/', '\\'])
+            .any(|seg| matches!(seg, "." | "..") || is_dotgit_component(seg))
+        || Path::new(path).components().any(|c| match c {
+            Component::Normal(os) => {
+                let s = os.to_string_lossy();
+                is_dotgit_component(&s)
+            }
+            _ => true,
+        })
     {
         Err("Expected a repository-relative file path.".into())
     } else {
         Ok(())
     }
+}
+
+fn is_link_or_reparse(metadata: &std::fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn clear_readonly(path: &Path, metadata: &std::fs::Metadata) {
+    #[cfg(windows)]
+    if metadata.permissions().readonly() {
+        let mut perms = metadata.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, metadata);
+    }
+}
+
+fn unlink_link(path: &Path, metadata: &std::fs::Metadata) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x10 != 0 {
+            return std::fs::remove_dir(path);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = metadata;
+    std::fs::remove_file(path)
+}
+
+fn remove_clean_dir_recursive(dir: &Path) -> std::io::Result<()> {
+    if dir.join(".git").exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusing to delete nested .git repository",
+        ));
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        clear_readonly(dir, &meta);
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let child = entry.path();
+        let meta = std::fs::symlink_metadata(&child)?;
+        if is_link_or_reparse(&meta) {
+            clear_readonly(&child, &meta);
+            unlink_link(&child, &meta)?;
+        } else if meta.is_dir() {
+            remove_clean_dir_recursive(&child)?;
+        } else {
+            clear_readonly(&child, &meta);
+            std::fs::remove_file(&child)?;
+        }
+    }
+    std::fs::remove_dir(dir)
+}
+
+fn parse_lfs_tracked_patterns(contents: &[String]) -> Vec<String> {
+    let mut patterns = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for content in contents {
+        for raw_line in content.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let (pattern, rest) = if let Some(after_quote) = trimmed.strip_prefix('"') {
+                let mut end = None;
+                let bytes = after_quote.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        end = Some(i);
+                        break;
+                    }
+                    i += 1;
+                }
+                let Some(end_idx) = end else {
+                    continue;
+                };
+                let quoted_slice = &trimmed[..=end_idx + 1];
+                let Ok(decoded) = file_history::decode_path(quoted_slice) else {
+                    continue;
+                };
+                (decoded, after_quote[end_idx + 1..].trim_start())
+            } else {
+                let mut parts = trimmed.splitn(2, char::is_whitespace);
+                let Some(pat) = parts.next() else {
+                    continue;
+                };
+                (pat.to_owned(), parts.next().unwrap_or("").trim_start())
+            };
+            if pattern.is_empty() {
+                continue;
+            }
+            let mut is_lfs = false;
+            for token in rest.split_whitespace() {
+                if token.starts_with('#') {
+                    break;
+                }
+                if token == "filter=lfs" {
+                    is_lfs = true;
+                } else if matches!(token, "-filter" | "!filter" | "-filter=lfs" | "!filter=lfs")
+                    || token.starts_with("filter=")
+                {
+                    is_lfs = false;
+                }
+            }
+            if is_lfs && seen.insert(pattern.clone()) {
+                patterns.push(pattern);
+            }
+        }
+    }
+    patterns
 }
 
 fn should_emit_console(args: &[&str]) -> bool {
@@ -1745,7 +2021,7 @@ fn should_emit_console(args: &[&str]) -> bool {
             index += 1;
             continue;
         }
-        if arg == "-C" {
+        if matches!(arg, "-C" | "-c") {
             index += 2;
             continue;
         }
@@ -1754,7 +2030,21 @@ fn should_emit_console(args: &[&str]) -> bool {
     let Some(&cmd) = args.get(index) else {
         return false;
     };
-    let sub = args.get(index + 1).copied();
+    let rest = &args[index + 1..];
+    let sub = rest.first().copied();
+    if cmd == "config"
+        && rest.iter().any(|flag| {
+            matches!(
+                *flag,
+                "--get" | "--get-all" | "--get-regexp" | "--list" | "-l"
+            )
+        })
+    {
+        return false;
+    }
+    if cmd == "clean" && sub.is_some_and(|s| s.starts_with('-') && s.contains('n')) {
+        return false;
+    }
     !matches!(
         (cmd, sub),
         ("rev-parse", _)
@@ -1769,7 +2059,8 @@ fn should_emit_console(args: &[&str]) -> bool {
             | ("rev-list", _)
             | ("status", _)
             | ("stash", Some("list"))
-            | ("config", Some("--get" | "--bool" | "--get-regexp" | "--null"))
+            | ("lfs", Some("version" | "ls-files"))
+            | ("bisect", Some("log"))
             | ("remote", None | Some("-v" | "get-url"))
     )
 }
@@ -1795,16 +2086,30 @@ fn parse_clean_entries(bytes: &[u8]) -> Vec<(String, bool)> {
     let text = String::from_utf8_lossy(bytes);
     text.lines()
         .filter_map(|entry| {
-            let trimmed = entry.trim();
-            let raw = trimmed
-                .strip_prefix("Would remove ")
-                .or_else(|| trimmed.strip_prefix("Would skip repository "))
-                .unwrap_or("");
+            let line = entry.strip_suffix('\r').unwrap_or(entry);
+            let raw = line.strip_prefix("Would remove ")?;
             if raw.is_empty() {
                 return None;
             }
-            let is_dir = raw.ends_with('/');
-            let clean = raw.trim_end_matches('/').to_owned();
+            let (decoded, is_dir) = if raw.starts_with('"') {
+                let trailing_slash = raw.ends_with("\"/");
+                let quoted = if trailing_slash {
+                    &raw[..raw.len() - 1]
+                } else {
+                    raw
+                };
+                let unquoted = file_history::decode_path(quoted).ok()?;
+                let dir = trailing_slash || unquoted.ends_with('/');
+                (unquoted, dir)
+            } else {
+                (raw.to_owned(), raw.ends_with('/'))
+            };
+            let normalized = if cfg!(windows) {
+                decoded.replace('\\', "/")
+            } else {
+                decoded
+            };
+            let clean = normalized.trim_end_matches('/').to_owned();
             if clean.is_empty() || validate_path(&clean).is_err() {
                 return None;
             }

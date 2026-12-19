@@ -130,8 +130,8 @@ impl Git {
         if !matches!(area, "staged" | "unstaged") {
             return Err("请选择暂存区或工作区".into());
         }
-        let status = self.status().await?;
-        let change = status.changes.iter().find(|change| {
+        let (repository, changes) = self.worktree_status().await?;
+        let change = changes.iter().find(|change| {
             change.path == path
                 && if area == "staged" {
                     change.index != ' ' && change.index != '?'
@@ -178,7 +178,11 @@ impl Git {
         } else {
             args.extend(["--", path]);
         }
-        let output = self.execute(&args, None).await?;
+        let stage_args = ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path];
+        let (output, stage_bytes) = tokio::try_join!(
+            self.execute(&args, None),
+            self.bytes(&stage_args),
+        )?;
         if output.code != 0 && !(change.index == '?' && output.code == 1) {
             return Err(String::from_utf8_lossy(&output.stderr).into());
         }
@@ -197,11 +201,8 @@ impl Git {
         }
         let mut hash = Sha256::new();
         hash.update(self.root_string());
-        hash.update(serde_json::to_vec(&status.repository).map_err(|e| e.to_string())?);
-        hash.update(
-            self.bytes(&["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path])
-                .await?,
-        );
+        hash.update(serde_json::to_vec(&repository).map_err(|e| e.to_string())?);
+        hash.update(stage_bytes);
         super::navigation::hash_path(&mut hash, &self.root.join(path))?;
         hash.update(patch);
         Ok(HunkPreview {
