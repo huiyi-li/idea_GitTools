@@ -1,6 +1,6 @@
 name = "ideagittool-desktop"
 productName = "IdeaGitTool"
-version = "0.5.0"
+version = "0.6.0"
 identifier = "com.ideagittool.desktop"
 description = "Lightweight standalone IdeaGitTool Git client"
 authors = ["IdeaGitTool contributors"]
