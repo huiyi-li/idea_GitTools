@@ -73,10 +73,15 @@ type UnifiedDisplayItem =
   | { type: 'row'; row: UnifiedRow; rowIndex: number }
   | { type: 'fold'; id: string; count: number; startIdx: number; endIdx: number };
 
+const UNIFIED_VIRTUAL_THRESHOLD = 600;
+const UNIFIED_ROW_HEIGHT = 20;
+const UNIFIED_OVERSCAN = 40;
+
 function buildUnifiedRows(
   beforeLines: string[],
   afterLines: string[],
   changes: PreparedDiff['changes'],
+  large?: boolean,
 ): UnifiedRow[] {
   const rows: UnifiedRow[] = [];
   let line0 = 0;
@@ -94,7 +99,7 @@ function buildUnifiedRows(
       line1++;
     }
     const pairCount =
-      change.deleted > 0 && change.inserted > 0 && change.deleted <= 40 && change.inserted <= 40
+      !large && change.deleted > 0 && change.inserted > 0 && change.deleted <= 40 && change.inserted <= 40
         ? Math.min(change.deleted, change.inserted)
         : 0;
     let marked = false;
@@ -268,8 +273,27 @@ export function DiffEditors({
     pos: 0,
   });
   const [jumpLineInput, setJumpLineInput] = useState('1');
-  const beforeLinesMemo = useMemo(() => data.before.split('\n'), [data.before]);
-  const afterLinesMemo = useMemo(() => data.after.split('\n'), [data.after]);
+  const [inlineFindCount, setInlineFindCount] = useState(0);
+  const [inlineHunkCount, setInlineHunkCount] = useState(0);
+  const [findJumpNonce, setFindJumpNonce] = useState(0);
+  const [unifiedScrollRow, setUnifiedScrollRow] = useState(0);
+  const [unifiedViewportHeight, setUnifiedViewportHeight] = useState(720);
+  const unifiedRafRef = useRef(0);
+  useEffect(
+    () => () => {
+      if (unifiedRafRef.current) cancelAnimationFrame(unifiedRafRef.current);
+    },
+    [],
+  );
+  const needLineArrays = viewMode === 'unified' || ignoreWhitespace || !data.large;
+  const beforeLinesMemo = useMemo(
+    () => (needLineArrays ? data.before.split('\n') : []),
+    [data.before, needLineArrays],
+  );
+  const afterLinesMemo = useMemo(
+    () => (needLineArrays ? data.after.split('\n') : []),
+    [data.after, needLineArrays],
+  );
   const effectiveChanges = useMemo(() => {
     if (!ignoreWhitespace) return data.changes;
     if (data.large) {
@@ -290,17 +314,22 @@ export function DiffEditors({
       afterLinesMemo.map(normalizeWhitespaceLine),
     );
   }, [data.changes, data.large, beforeLinesMemo, afterLinesMemo, ignoreWhitespace]);
+  const showInlineHunks = Boolean(viewMode === 'unified' && hunkContext && inlineHunks);
   const unifiedRows = useMemo(
-    () => (viewMode === 'unified' ? buildUnifiedRows(beforeLinesMemo, afterLinesMemo, effectiveChanges) : []),
-    [viewMode, beforeLinesMemo, afterLinesMemo, effectiveChanges],
+    () =>
+      viewMode === 'unified' && !showInlineHunks
+        ? buildUnifiedRows(beforeLinesMemo, afterLinesMemo, effectiveChanges, data.large)
+        : [],
+    [viewMode, showInlineHunks, beforeLinesMemo, afterLinesMemo, effectiveChanges, data.large],
   );
   const unifiedDisplay = useMemo(
     () => foldUnifiedRows(unifiedRows, foldContext, expandedFolds),
     [unifiedRows, foldContext, expandedFolds],
   );
-  const showInlineHunks = Boolean(viewMode === 'unified' && hunkContext && inlineHunks);
   const findMatches = useMemo(() => {
-    if (!findOpen || !findQuery) return [] as { pane: 'left' | 'right' | 'unified'; from: number; to: number; rowIndex?: number }[];
+    if (!findOpen || !findQuery || showInlineHunks) {
+      return [] as { pane: 'left' | 'right' | 'unified'; from: number; to: number; rowIndex?: number }[];
+    }
     const needle = findCaseSensitive ? findQuery : findQuery.toLowerCase();
     if (!needle) return [];
     const results: { pane: 'left' | 'right' | 'unified'; from: number; to: number; rowIndex?: number }[] = [];
@@ -326,7 +355,46 @@ export function DiffEditors({
     scanText('right', data.after);
     if (!results.length) scanText('left', data.before);
     return results;
-  }, [findOpen, findQuery, findCaseSensitive, viewMode, unifiedRows, data.after, data.before]);
+  }, [findOpen, findQuery, findCaseSensitive, viewMode, showInlineHunks, unifiedRows, data.after, data.before]);
+
+  const unifiedFindRowSet = useMemo(() => {
+    const set = new Set<number>();
+    if (viewMode === 'unified' && !showInlineHunks) {
+      for (const m of findMatches) {
+        if (m.rowIndex !== undefined) set.add(m.rowIndex);
+      }
+    }
+    return set;
+  }, [findMatches, viewMode, showInlineHunks]);
+
+  useEffect(() => {
+    if (viewMode !== 'unified' || showInlineHunks) return;
+    const el = unifiedRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (el.clientHeight > 0) setUnifiedViewportHeight(el.clientHeight);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [viewMode, showInlineHunks]);
+
+  function scrollUnifiedToDisplayIndex(dispIdx: number, totalCount: number, selector: string) {
+    if (dispIdx >= 0 && unifiedRef.current && totalCount > UNIFIED_VIRTUAL_THRESHOLD) {
+      const targetTop = Math.max(
+        0,
+        dispIdx * UNIFIED_ROW_HEIGHT - Math.floor(unifiedViewportHeight / 2),
+      );
+      unifiedRef.current.scrollTop = targetTop;
+      setUnifiedScrollRow(Math.floor(targetTop / UNIFIED_ROW_HEIGHT));
+    }
+    setTimeout(() => {
+      const el = unifiedRef.current?.querySelector(selector);
+      if (el && 'scrollIntoView' in el) (el as HTMLElement).scrollIntoView({ block: 'center' });
+    }, 0);
+  }
 
   function openFindBar() {
     setFindOpen(true);
@@ -334,24 +402,37 @@ export function DiffEditors({
   }
 
   function jumpToFindMatch(nextIdx: number) {
+    if (showInlineHunks) {
+      if (!inlineFindCount) return;
+      const wrapped = ((nextIdx % inlineFindCount) + inlineFindCount) % inlineFindCount;
+      setFindIndex(wrapped);
+      setFindJumpNonce((n) => n + 1);
+      return;
+    }
     if (!findMatches.length) return;
     const wrapped = ((nextIdx % findMatches.length) + findMatches.length) % findMatches.length;
     setFindIndex(wrapped);
     const match = findMatches[wrapped];
     if (match.pane === 'unified') {
+      let activeDisplay = unifiedDisplay;
       if (foldContext && match.rowIndex !== undefined) {
-        // Ensure any fold containing this match is expanded
         for (const item of unifiedDisplay) {
           if (item.type === 'fold' && match.rowIndex >= item.startIdx && match.rowIndex < item.endIdx) {
-            setExpandedFolds((prev) => new Set(prev).add(item.id));
+            const nextExpanded = new Set(expandedFolds).add(item.id);
+            setExpandedFolds(nextExpanded);
+            activeDisplay = foldUnifiedRows(unifiedRows, foldContext, nextExpanded);
             break;
           }
         }
       }
-      setTimeout(() => {
-        const el = unifiedRef.current?.querySelector(`[data-unified-row="${match.rowIndex}"]`);
-        if (el && 'scrollIntoView' in el) (el as HTMLElement).scrollIntoView({ block: 'center' });
-      }, 0);
+      const dispIdx = activeDisplay.findIndex(
+        (it) => it.type === 'row' && it.rowIndex === match.rowIndex,
+      );
+      scrollUnifiedToDisplayIndex(
+        dispIdx,
+        activeDisplay.length,
+        `[data-unified-row="${match.rowIndex}"]`,
+      );
       return;
     }
     const targetView = match.pane === 'right' ? views.current[1] : views.current[0];
@@ -367,13 +448,18 @@ export function DiffEditors({
 
   useEffect(() => {
     setFindIndex(0);
-    if (findOpen && findQuery && findMatches.length > 0) {
+    if (!findOpen || !findQuery) return;
+    if (showInlineHunks) {
+      if (inlineFindCount > 0) setFindJumpNonce((n) => n + 1);
+    } else if (findMatches.length > 0) {
       jumpToFindMatch(0);
     }
-  }, [findQuery, findCaseSensitive, viewMode]);
+  }, [findQuery, findCaseSensitive, viewMode, showInlineHunks]);
 
   useEffect(() => {
     setExpandedFolds(new Set());
+    setUnifiedScrollRow(0);
+    if (unifiedRef.current) unifiedRef.current.scrollTop = 0;
   }, [data]);
   const [currentChange, setCurrentChange] = useState(0);
   const [changeCount, setChangeCount] = useState(effectiveChanges.length);
@@ -430,16 +516,27 @@ export function DiffEditors({
   }
 
   function navigateChange(direction: -1 | 1) {
+    if (showInlineHunks) {
+      if (!inlineHunkCount) return;
+      const next = (changeIndexRef.current + direction + inlineHunkCount) % inlineHunkCount;
+      changeIndexRef.current = next;
+      setCurrentChange(next);
+      const targetEl = unifiedRef.current?.querySelector(`[data-change-index="${next}"]`);
+      if (targetEl && 'scrollIntoView' in targetEl) {
+        (targetEl as HTMLElement).scrollIntoView({ block: 'center' });
+      }
+      return;
+    }
     const list = liveChanges.current;
     if (!list.length) return;
     const next = (changeIndexRef.current + direction + list.length) % list.length;
     changeIndexRef.current = next;
     setCurrentChange(next);
     if (viewMode === 'unified') {
-      const targetEl = unifiedRef.current?.querySelector(`[data-change-index="${next}"]`);
-      if (targetEl && 'scrollIntoView' in targetEl) {
-        (targetEl as HTMLElement).scrollIntoView({ block: 'center' });
-      }
+      const dispIdx = unifiedDisplay.findIndex(
+        (it) => it.type === 'row' && it.row.changeIndex === next,
+      );
+      scrollUnifiedToDisplayIndex(dispIdx, unifiedDisplay.length, `[data-change-index="${next}"]`);
       return;
     }
     if (views.current.length < 2) return;
@@ -573,7 +670,7 @@ export function DiffEditors({
     setChangeCount(effectiveChanges.length);
     if (views.current.length === 2) {
       const [a, b] = views.current;
-      const currentAfter = b.state.doc.toString().split('\n');
+      const currentAfter = data.large ? [] : b.state.doc.toString().split('\n');
       a.dispatch({
         effects: setMinimapRanges.of(
           buildRanges('before', effectiveChanges, beforeLinesMemo, currentAfter, data.large),
@@ -893,6 +990,27 @@ export function DiffEditors({
     };
   }, [data, viewMode]);
 
+  const activeChangeTotal = showInlineHunks ? inlineHunkCount : changeCount;
+  const activeFindTotal = showInlineHunks ? inlineFindCount : findMatches.length;
+  const isUnifiedVirtual =
+    viewMode === 'unified' && !showInlineHunks && unifiedDisplay.length > UNIFIED_VIRTUAL_THRESHOLD;
+  const unifiedVisibleCount =
+    Math.ceil(unifiedViewportHeight / UNIFIED_ROW_HEIGHT) + UNIFIED_OVERSCAN * 2;
+  const unifiedMaxStart = Math.max(0, unifiedDisplay.length - unifiedVisibleCount);
+  const unifiedStartIdx = isUnifiedVirtual
+    ? Math.min(Math.max(0, unifiedScrollRow - UNIFIED_OVERSCAN), unifiedMaxStart)
+    : 0;
+  const unifiedEndIdx = isUnifiedVirtual
+    ? Math.min(unifiedDisplay.length, unifiedStartIdx + unifiedVisibleCount)
+    : unifiedDisplay.length;
+  const unifiedSlice = isUnifiedVirtual
+    ? unifiedDisplay.slice(unifiedStartIdx, unifiedEndIdx)
+    : unifiedDisplay;
+  const unifiedTopSpacer = isUnifiedVirtual ? unifiedStartIdx * UNIFIED_ROW_HEIGHT : 0;
+  const unifiedBottomSpacer = isUnifiedVirtual
+    ? Math.max(0, (unifiedDisplay.length - unifiedEndIdx) * UNIFIED_ROW_HEIGHT)
+    : 0;
+
   return (
     <>
       <div class="diff-labels">
@@ -901,17 +1019,17 @@ export function DiffEditors({
           <ToolButton
             icon="general/up"
             label="上一处差异 · Shift+F7"
-            disabled={!changeCount}
+            disabled={!activeChangeTotal}
             onClick={() => navigateChange(-1)}
           />
           <ToolButton
             icon="general/down"
             label="下一处差异 · F7"
-            disabled={!changeCount}
+            disabled={!activeChangeTotal}
             onClick={() => navigateChange(1)}
           />
           <span class="diff-change-count muted">
-            {changeCount ? `${Math.min(currentChange + 1, changeCount)}/${changeCount} 处差异` : '无差异'}
+            {activeChangeTotal ? `${Math.min(currentChange + 1, activeChangeTotal)}/${activeChangeTotal} 处差异` : '无差异'}
           </span>
           <ToolButton
             icon="general/search"
@@ -1091,7 +1209,7 @@ export function DiffEditors({
             }}
           />
           <span class="muted diff-find-count">
-            {findQuery ? (findMatches.length ? `${Math.min(findIndex + 1, findMatches.length)}/${findMatches.length}` : '0 处') : ''}
+            {findQuery ? (activeFindTotal ? `${Math.min(findIndex + 1, activeFindTotal)}/${activeFindTotal}` : '0 处') : ''}
           </span>
           <label class="diff-find-case" title="区分大小写">
             <input
@@ -1103,7 +1221,7 @@ export function DiffEditors({
           </label>
           <button
             type="button"
-            disabled={!findMatches.length}
+            disabled={!activeFindTotal}
             title="上一处 (Shift+Enter)"
             onClick={() => jumpToFindMatch(findIndex - 1)}
           >
@@ -1111,7 +1229,7 @@ export function DiffEditors({
           </button>
           <button
             type="button"
-            disabled={!findMatches.length}
+            disabled={!activeFindTotal}
             title="下一处 (Enter)"
             onClick={() => jumpToFindMatch(findIndex + 1)}
           >
@@ -1135,6 +1253,14 @@ export function DiffEditors({
           version={hunkContext.version}
           findQuery={findOpen ? findQuery : ''}
           findCaseSensitive={findCaseSensitive}
+          activeFindIndex={findIndex}
+          findJumpNonce={findJumpNonce}
+          onFindCountChange={setInlineFindCount}
+          activeChangeIndex={currentChange}
+          onChangeCountChange={setInlineHunkCount}
+          onOpenFind={openFindBar}
+          onNavigateChange={navigateChange}
+          containerRef={unifiedRef}
           onMutated={hunkContext.onMutated}
         />
       ) : viewMode === 'unified' ? (
@@ -1144,6 +1270,16 @@ export function DiffEditors({
           role="region"
           aria-label="单栏统一差异视图"
           tabIndex={0}
+          onScroll={(event) => {
+            if (unifiedDisplay.length <= UNIFIED_VIRTUAL_THRESHOLD) return;
+            const el = event.currentTarget;
+            if (unifiedRafRef.current) return;
+            unifiedRafRef.current = requestAnimationFrame(() => {
+              unifiedRafRef.current = 0;
+              const nextRow = Math.floor(el.scrollTop / UNIFIED_ROW_HEIGHT);
+              setUnifiedScrollRow((prev) => (prev === nextRow ? prev : nextRow));
+            });
+          }}
           onKeyDown={(event) => {
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
               event.preventDefault();
@@ -1154,7 +1290,10 @@ export function DiffEditors({
             }
           }}
         >
-          {unifiedDisplay.map((item) => {
+          {unifiedTopSpacer > 0 && (
+            <div style={{ height: `${unifiedTopSpacer}px` }} aria-hidden="true" />
+          )}
+          {unifiedSlice.map((item) => {
             if (item.type === 'fold') {
               return (
                 <button
@@ -1168,8 +1307,9 @@ export function DiffEditors({
               );
             }
             const { row, rowIndex } = item;
-            const isFindMatch =
-              findOpen &&
+            const isFindMatch = findOpen && unifiedFindRowSet.has(rowIndex);
+            const isActiveFindMatch =
+              isFindMatch &&
               findMatches.length > 0 &&
               findMatches[findIndex]?.pane === 'unified' &&
               findMatches[findIndex]?.rowIndex === rowIndex;
@@ -1180,7 +1320,8 @@ export function DiffEditors({
                   'diff-unified-row' +
                   (row.kind === 'delete' ? ' is-delete' : row.kind === 'insert' ? ' is-insert' : '') +
                   (row.changeIndex !== undefined && row.changeIndex === currentChange ? ' is-active-change' : '') +
-                  (isFindMatch ? ' is-find-match' : '')
+                  (isFindMatch ? ' is-find-match' : '') +
+                  (isActiveFindMatch ? ' is-find-match-active' : '')
                 }
                 data-change-index={row.changeIndex}
                 data-unified-row={rowIndex}
@@ -1195,11 +1336,20 @@ export function DiffEditors({
                   {row.kind === 'delete' ? '-' : row.kind === 'insert' ? '+' : ' '}
                 </span>
                 <span class="diff-unified-code">
-                  {renderHighlightedText(row.text, row.pairText, row.kind)}
+                  {renderHighlightedText(
+                    row.text,
+                    row.pairText,
+                    row.kind,
+                    findOpen ? findQuery : undefined,
+                    findCaseSensitive,
+                  )}
                 </span>
               </div>
             );
           })}
+          {unifiedBottomSpacer > 0 && (
+            <div style={{ height: `${unifiedBottomSpacer}px` }} aria-hidden="true" />
+          )}
         </div>
       ) : (
         <div class="diff-editors">
@@ -1268,7 +1418,11 @@ export function DiffView({
     draftKey.current = '';
   }
   const fileContext = saveContext.current;
-  useEffect(() => { setEncodingOverride('auto'); }, [baseKey]);
+  useEffect(() => {
+    setEncodingOverride('auto');
+    setSaveError(null);
+    selectedLine.current = 1;
+  }, [baseKey]);
   useEffect(() => () => { saveContext.current = { key: '' }; }, []);
   const [loaded, setLoaded] = useState<LoadedDiff | null>(null);
   const latest = useRef(loaded);
@@ -1281,7 +1435,8 @@ export function DiffView({
   const [allowedKey, setAllowedKey] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [showBlame, setShowBlame] = useSetting('inlineBlame');
-  const [preferImagePreview, setPreferImagePreview] = useState(false);
+  const [preferImageKey, setPreferImageKey] = useState('');
+  const preferImagePreview = Boolean(baseKey) && preferImageKey === baseKey;
   const [blame, setBlame] = useState<BlameLine[]>([]);
   const selectedLine = useRef<number>(1);
   const allowLarge = allowedKey === key;
@@ -1474,7 +1629,7 @@ export function DiffView({
       </div>
     );
   else if (data.file.image && (data.file.binary || preferImagePreview))
-    content = <ImageDiffView image={data.file.image} labels={resolvedLabels} />;
+    content = <ImageDiffView key={baseKey} image={data.file.image} labels={resolvedLabels} />;
   else if (data.file.binary) content = <div class="empty">二进制文件</div>;
   else if (data.prepared)
     content = (
@@ -1523,7 +1678,7 @@ export function DiffView({
               <button
                 type="button"
                 class={preferImagePreview ? 'active' : ''}
-                onClick={() => setPreferImagePreview((v) => !v)}
+                onClick={() => setPreferImageKey((prev) => (prev === baseKey ? '' : baseKey))}
               >
                 {preferImagePreview ? '源码差异' : '图片预览'}
               </button>

@@ -39,6 +39,10 @@ class TestWorker extends BrowserWorker {
 }
 Object.defineProperty(globalThis, 'Worker', { configurable: true, value: TestWorker });
 const { DiffView } = await import('../src/DiffView');
+const { ImageDiffView } = await import('../src/ui/ImageDiffView');
+const { InlineHunkDiff } = await import('../src/ui/InlineHunkDiff');
+const { LogTable } = await import('../src/LogTable');
+const { RepositorySidebar } = await import('../src/RepositorySidebar');
 const { EditorView } = await import('@codemirror/view');
 const { setSetting } = await import('../src/state/settings');
 const root = document.body.appendChild(document.createElement('div'));
@@ -413,6 +417,365 @@ test('worktree diff supports lightweight editing, word highlights, revert and at
     assert.equal(saves[0].content, 'const count = 42;\nconst stay = true;\n');
     assert.equal(saves[0].expected, 'const count = 2;\nconst stay = true;\n');
     assert.equal((root.querySelector('.diff-save-btn') as HTMLButtonElement).disabled, true);
+  } finally {
+    render(null, root);
+  }
+});
+
+test('unified view virtualizes multi-thousand-line diffs, supports Ctrl+F deep jump, and resets preferImagePreview on file switch', async () => {
+  const beforeLines = Array.from({ length: 2400 }, (_, i) => `context line ${i + 1}`);
+  const afterLines = [...beforeLines];
+  afterLines[10] = 'updated early needle-token';
+  afterLines[2350] = 'updated deep needle-token at bottom';
+  globalThis.testBackend = async (_command: string, args: any) => {
+    if (args.request.path.endsWith('.svg')) {
+      return {
+        before: '<svg viewBox="0 0 10 10"></svg>\n',
+        after: `<svg viewBox="0 0 20 20"><!-- ${args.request.path} --></svg>\n`,
+        binary: false,
+        tooLarge: false,
+        image: {
+          mime: 'image/svg+xml',
+          beforeDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+          afterDataUrl: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAiPjwvc3ZnPg==',
+          beforeBytes: 30,
+          afterBytes: 48,
+        },
+      };
+    }
+    return {
+      before: beforeLines.join('\n'),
+      after: afterLines.join('\n'),
+      binary: false,
+      tooLarge: false,
+    };
+  };
+  setSetting('diffViewMode', 'unified');
+  setSetting('diffFoldContext', false);
+  try {
+    show(target('big-unified.ts', null));
+    await waitFor(() => root.querySelector('[aria-label="单栏统一差异视图"]'));
+    const renderedCount = root.querySelectorAll('.diff-unified-row').length;
+    assert.ok(renderedCount > 0 && renderedCount < 250, `expected virtualized row count < 250, got ${renderedCount}`);
+
+    // Open Find bar via Ctrl+F and jump to second match near line 2351
+    const unifiedEl = root.querySelector<HTMLElement>('[aria-label="单栏统一差异视图"]')!;
+    unifiedEl.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }));
+    await waitFor(() => root.querySelector('.diff-find-bar input[type="text"]'));
+    const findInput = root.querySelector<HTMLInputElement>('.diff-find-bar input[type="text"]')!;
+    findInput.value = 'needle-token';
+    findInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await waitFor(() => root.querySelector('.diff-find-count')?.textContent?.includes('1/2'));
+    assert.ok(root.querySelector('mark.diff-find-mark')?.textContent === 'needle-token');
+
+    // Press Enter to jump to match 2/2 deep inside the virtualized buffer (row > 2300)
+    findInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await waitFor(() =>
+      root.querySelector('.diff-find-count')?.textContent?.includes('2/2') &&
+      root.querySelector('.diff-unified-row.is-find-match-active')?.textContent?.includes('updated deep needle-token at bottom'),
+    );
+
+    // Switch to an SVG with both text and image preview, enable image preview, then switch to another SVG
+    show(target('icon-a.svg', null));
+    await waitFor(() => [...root.querySelectorAll('button')].some((b) => b.textContent?.trim() === '图片预览'));
+    [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === '图片预览')!.click();
+    await waitFor(() => root.querySelector('.image-diff-view'));
+    show(target('icon-b.svg', null));
+    await waitFor(() =>
+      !root.querySelector('.image-diff-view') &&
+      root.textContent?.includes('icon-b.svg') &&
+      [...root.querySelectorAll('button')].some((b) => b.textContent?.trim() === '图片预览'),
+    );
+  } finally {
+    setSetting('diffViewMode', 'split');
+    setSetting('diffFoldContext', true);
+    render(null, root);
+  }
+});
+
+test('InlineHunkDiff supports Shift-click range line staging, Ctrl+F search navigation, and clears armed discard confirmations', async () => {
+  const calls: { cmd: string; args: any }[] = [];
+  globalThis.testBackend = async (cmd: string, args: any) => {
+    calls.push({ cmd, args });
+    if (cmd === 'preview_hunks') {
+      return {
+        path: args.path,
+        area: 'unstaged',
+        fingerprint: `fp-${args.path}`,
+        header: `diff --git a/${args.path} b/${args.path}`,
+        hunks: [
+          '@@ -1,5 +1,5 @@\n-const alpha = 1;\n-const beta = 2;\n const untouched = true;\n+const alpha = 10;\n+const beta = 20;\n',
+          '@@ -20,2 +20,2 @@\n-const targetNeedle = "old";\n+const targetNeedle = "new";\n',
+        ],
+      };
+    }
+    return {
+      before: 'const alpha = 1;\n',
+      after: 'const alpha = 10;\n',
+      binary: false,
+      tooLarge: false,
+    };
+  };
+  setSetting('diffViewMode', 'unified');
+  try {
+    show({ path: 'range.ts', oldPath: null, revision: null, area: 'unstaged' });
+    await waitFor(() => [...root.querySelectorAll('label')].some((l) => l.textContent?.includes('分块暂存')));
+    const hunkToggle = [...root.querySelectorAll('label')]
+      .find((l) => l.textContent?.includes('分块暂存'))!
+      .querySelector('input')!;
+    hunkToggle.checked = true;
+    hunkToggle.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await waitFor(() => root.querySelectorAll('.inline-hunk-block').length === 2);
+
+    // Arm discard confirmation on hunk 0, then click line 1 and verify discard confirmation is disarmed
+    const discardBtn = [...root.querySelectorAll<HTMLButtonElement>('.inline-hunk-btn')].find(
+      (b) => b.textContent?.trim() === '丢弃此块',
+    )!;
+    discardBtn.click();
+    await waitFor(() => [...root.querySelectorAll('button')].some((b) => b.textContent?.trim() === '确认丢弃此块'));
+
+    const firstBlockCheckboxes = root
+      .querySelectorAll('.inline-hunk-block')[0]
+      .querySelectorAll<HTMLInputElement>('.inline-hunk-checkbox');
+    assert.equal(firstBlockCheckboxes.length, 4);
+    firstBlockCheckboxes[0].click();
+    await waitFor(() => ![...root.querySelectorAll('button')].some((b) => b.textContent?.trim() === '确认丢弃此块'));
+
+    // Shift-click the 4th selectable checkbox (line index 5, spanning across context line 3)
+    firstBlockCheckboxes[3].dispatchEvent(
+      new window.MouseEvent('click', { bubbles: true, shiftKey: true }),
+    );
+    await waitFor(() =>
+      [...root.querySelectorAll('button')].some((b) => b.textContent?.trim() === '暂存选中行 (4)'),
+    );
+
+    // Open Ctrl+F find bar while in InlineHunkDiff mode and cycle through matches in hunk 2
+    const hunkRegion = root.querySelector<HTMLElement>('[aria-label="内联分块差异视图"]')!;
+    hunkRegion.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }));
+    await waitFor(() => root.querySelector('.diff-find-bar input[type="text"]'));
+    const findInput = root.querySelector<HTMLInputElement>('.diff-find-bar input[type="text"]')!;
+    findInput.value = 'targetNeedle';
+    findInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await waitFor(() => root.querySelector('.diff-find-count')?.textContent?.includes('1/2'));
+    findInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await waitFor(() =>
+      root.querySelector('.diff-find-count')?.textContent?.includes('2/2') &&
+      root.querySelector('.diff-unified-row.is-find-match-active')?.textContent?.includes('const targetNeedle = "new";'),
+    );
+
+    // Stage the 4 Shift-selected lines and verify indices [1, 2, 4, 5] (skipping context line 3)
+    [...root.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '暂存选中行 (4)')!
+      .click();
+    await waitFor(() => calls.some((c) => c.cmd === 'apply_hunk_lines'));
+    const applyCall = calls.find((c) => c.cmd === 'apply_hunk_lines')!;
+    assert.deepEqual(applyCall.args.selections, [{ hunk: 0, lines: [1, 2, 4, 5] }]);
+
+    // Arm discard confirmation directly on InlineHunkDiff and verify switching file resets it immediately
+    render(
+      <InlineHunkDiff root="C:/fixture" path="file-a.ts" area="unstaged" version={1} />,
+      root,
+    );
+    await waitFor(() => root.querySelectorAll('.inline-hunk-block').length === 2);
+    [...root.querySelectorAll<HTMLButtonElement>('.inline-hunk-btn')]
+      .find((b) => b.textContent?.trim() === '丢弃此块')!
+      .click();
+    await waitFor(() => [...root.querySelectorAll('button')].some((b) => b.textContent?.trim() === '确认丢弃此块'));
+    render(
+      <InlineHunkDiff root="C:/fixture" path="file-b.ts" area="unstaged" version={1} />,
+      root,
+    );
+    assert.equal(
+      [...root.querySelectorAll('button')].some((b) => b.textContent?.trim() === '确认丢弃此块'),
+      false,
+    );
+  } finally {
+    setSetting('diffViewMode', 'split');
+    render(null, root);
+  }
+});
+
+test('ImageDiffView handles mismatched swipe dimensions, zoom presets, mode fallback, and empty payload', async () => {
+  try {
+    render(
+      <ImageDiffView
+        image={{
+          mime: 'image/png',
+          beforeDataUrl: 'data:image/png;base64,AAAA',
+          afterDataUrl: 'data:image/png;base64,BBBB',
+          beforeBytes: 512,
+          afterBytes: 1024,
+        }}
+        labels={['修改前', '修改后']}
+      />,
+      root,
+    );
+    const imgs = root.querySelectorAll<HTMLImageElement>('img.image-diff-img');
+    assert.equal(imgs.length, 2);
+    Object.defineProperty(imgs[0], 'naturalWidth', { configurable: true, value: 100 });
+    Object.defineProperty(imgs[0], 'naturalHeight', { configurable: true, value: 80 });
+    imgs[0].dispatchEvent(new window.Event('load'));
+    Object.defineProperty(imgs[1], 'naturalWidth', { configurable: true, value: 200 });
+    Object.defineProperty(imgs[1], 'naturalHeight', { configurable: true, value: 160 });
+    imgs[1].dispatchEvent(new window.Event('load'));
+
+    await waitFor(() => root.querySelector('.image-diff-dim-badge')?.textContent?.includes('100×80 → 200×160'));
+
+    // Switch to 200% zoom and verify pixel scaling & pixelated rendering class
+    [...root.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '200%')!
+      .click();
+    await waitFor(() => root.querySelector('img.image-diff-img.is-pixelated'));
+    const zoomedImgs = root.querySelectorAll<HTMLImageElement>('img.image-diff-img');
+    assert.equal(zoomedImgs[0].style.width, '200px');
+    assert.equal(zoomedImgs[1].style.width, '400px');
+
+    // Enter swipe mode, then switch to an added-only image (beforeDataUrl: null) and verify clean fallback to side mode
+    [...root.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.trim() === '滑块对比')!
+      .click();
+    await waitFor(() => root.querySelector('.image-diff-swipe-frame'));
+
+    render(
+      <ImageDiffView
+        image={{
+          mime: 'image/png',
+          beforeDataUrl: null,
+          afterDataUrl: 'data:image/png;base64,CCCC',
+          beforeBytes: 0,
+          afterBytes: 256,
+        }}
+      />,
+      root,
+    );
+    await waitFor(() => root.querySelector('.image-diff-grid') && !root.querySelector('.image-diff-dim-badge'));
+    const sideBtn = [...root.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent?.trim() === '并排对比',
+    )!;
+    assert.equal(sideBtn.getAttribute('aria-pressed'), 'true');
+
+    // Empty payload fallback
+    render(
+      <ImageDiffView
+        image={{
+          mime: 'image/webp',
+          beforeDataUrl: null,
+          afterDataUrl: null,
+          beforeBytes: 0,
+          afterBytes: 0,
+        }}
+      />,
+      root,
+    );
+    await waitFor(() => root.querySelector('.empty')?.textContent?.includes('无内联预览数据'));
+  } finally {
+    render(null, root);
+  }
+});
+
+test('LogTable clamps virtual scroll when commit list shrinks and RepositorySidebar clears search on Escape', async () => {
+  try {
+    const makeCommits = (count: number) =>
+      Array.from({ length: count }, (_, idx) => {
+        const hash = String(idx + 1).padStart(40, '0');
+        const nextHash = idx + 1 < count ? String(idx + 2).padStart(40, '0') : undefined;
+        return {
+          hash,
+          parents: nextHash ? [nextHash] : [],
+          author: 'Author',
+          email: 'author@local',
+          time: 1700000000 - idx * 60,
+          subject: `Commit #${idx + 1}`,
+          refs: idx === 0 ? ['HEAD -> main'] : [],
+        };
+      });
+
+    const largeList = makeCommits(240);
+    let selectedHash = largeList[0].hash;
+    let multiHashes: string[] = [];
+    render(
+      <LogTable
+        commits={largeList}
+        selected={selectedHash}
+        selectedHashes={multiHashes}
+        onSelect={(c) => {
+          selectedHash = c.hash;
+        }}
+        onMultiSelect={(next) => {
+          multiHashes = next;
+        }}
+      />,
+      root,
+    );
+    const table = root.querySelector<HTMLElement>('.log-table')!;
+    table.scrollTop = 5200;
+    table.dispatchEvent(new window.Event('scroll'));
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Shrink commit list to 5 items (simulating branch/text filter) while scrolled deep down
+    const filteredList = makeCommits(5);
+    selectedHash = filteredList[0].hash;
+    render(
+      <LogTable
+        commits={filteredList}
+        selected={selectedHash}
+        selectedHashes={multiHashes}
+        onSelect={(c) => {
+          selectedHash = c.hash;
+        }}
+        onMultiSelect={(next) => {
+          multiHashes = next;
+        }}
+      />,
+      root,
+    );
+    await waitFor(() => root.querySelectorAll('.commit-row').length === 5);
+
+    // Shift+ArrowDown extends multi-commit selection via keyboard
+    table.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true }),
+    );
+    assert.deepEqual(multiHashes, [filteredList[0].hash, filteredList[1].hash]);
+
+    // RepositorySidebar search Escape clearing and narrow-safe remote/stash elements
+    render(
+      <RepositorySidebar
+        status={{
+          repository: { root: 'C:/fixture', name: 'fixture', branch: 'main', head: filteredList[0].hash, operation: 'none' },
+          changes: [],
+          branches: [
+            { name: 'main', full: 'refs/heads/main', hash: filteredList[0].hash, current: true, remote: false, upstream: 'origin/main', ahead: 1, behind: 0 },
+            { name: 'feature/ui-polish', full: 'refs/heads/feature/ui-polish', hash: filteredList[1].hash, current: false, remote: false, upstream: '', ahead: 0, behind: 0 },
+          ],
+          stashes: [{ reference: 'stash@{0}', hash: filteredList[2].hash, message: 'WIP narrow sidebar test' }],
+          tags: [{ name: 'v1.0.0', hash: filteredList[0].hash, subject: 'Release 1.0' }],
+          remotes: [{ name: 'origin', url: 'https://example.invalid/very/long/repository/path/project.git' }],
+        }}
+        branch=""
+        busy={false}
+        recent={[]}
+        onFilter={() => {}}
+        onCheckout={() => {}}
+        onCreate={() => {}}
+        onFetch={() => {}}
+        onStash={() => {}}
+        onApplyStash={() => {}}
+        onManageStash={() => {}}
+        onOpen={() => {}}
+        onAction={() => {}}
+        onManage={() => {}}
+        onEdit={() => {}}
+      />,
+      root,
+    );
+    assert.equal(root.querySelector('.remote-name')?.textContent, 'origin');
+    assert.ok(root.querySelector('.stash-label')?.textContent?.includes('WIP narrow sidebar test'));
+    const searchInput = root.querySelector<HTMLInputElement>('input[aria-label="搜索分支"]')!;
+    searchInput.value = 'non-existent-branch';
+    searchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await waitFor(() => root.textContent?.includes('没有匹配的分支'));
+    searchInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await waitFor(() => !root.textContent?.includes('没有匹配的分支') && searchInput.value === '');
   } finally {
     render(null, root);
   }

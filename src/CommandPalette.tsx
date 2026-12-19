@@ -31,9 +31,11 @@ export function CommandPalette({
     const q = query.trim().toLowerCase();
     const available = commands.filter((cmd) => !cmd.disabled);
     if (!q) return available;
-    return available.filter((cmd) =>
-      `${cmd.label} ${cmd.category} ${cmd.keywords ?? ''}`.toLowerCase().includes(q),
-    );
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return available.filter((cmd) => {
+      const haystack = `${cmd.label} ${cmd.category} ${cmd.keywords ?? ''} ${cmd.shortcut ?? ''}`.toLowerCase();
+      return tokens.every((tok) => haystack.includes(tok));
+    });
   }, [commands, query]);
 
   useEffect(() => {
@@ -52,7 +54,7 @@ export function CommandPalette({
   }
 
   return (
-    <Modal title="命令面板" onClose={onClose} class="command-palette-modal">
+    <Modal title={t('palette.title')} onClose={onClose} class="command-palette-modal">
       <div class="command-palette-search">
         <Icon name="general/search" />
         <input
@@ -62,6 +64,16 @@ export function CommandPalette({
           value={query}
           onInput={(event) => setQuery(event.currentTarget.value)}
           onKeyDown={(event) => {
+            if (event.isComposing) return;
+            if (
+              (event.ctrlKey || event.metaKey) &&
+              ((!event.shiftKey && event.key.toLowerCase() === 'k') ||
+                (event.shiftKey && event.key.toLowerCase() === 'p'))
+            ) {
+              event.preventDefault();
+              onClose();
+              return;
+            }
             if (event.key === 'ArrowDown') {
               event.preventDefault();
               setActiveIndex((prev) => (filtered.length ? (prev + 1) % filtered.length : 0));
@@ -70,12 +82,27 @@ export function CommandPalette({
               setActiveIndex((prev) =>
                 filtered.length ? (prev - 1 + filtered.length) % filtered.length : 0,
               );
+            } else if (event.key === 'Home' && filtered.length) {
+              event.preventDefault();
+              setActiveIndex(0);
+            } else if (event.key === 'End' && filtered.length) {
+              event.preventDefault();
+              setActiveIndex(filtered.length - 1);
             } else if (event.key === 'Enter') {
               event.preventDefault();
               runCommand(filtered[activeIndex]);
             }
           }}
         />
+        {query && (
+          <button
+            type="button"
+            aria-label={t('palette.clearSearch')}
+            onClick={() => setQuery('')}
+          >
+            ×
+          </button>
+        )}
         <Kbd>Esc</Kbd>
       </div>
       <div ref={listRef} class="command-palette-list" role="listbox" aria-label="匹配命令列表">
@@ -100,6 +127,9 @@ export function CommandPalette({
           </button>
         ))}
         {!filtered.length && <div class="command-palette-empty">{t('palette.empty')}</div>}
+      </div>
+      <div class="command-palette-empty" aria-hidden="true">
+        {t('palette.footerHint')}
       </div>
     </Modal>
   );

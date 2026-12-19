@@ -4,15 +4,20 @@ import { Window } from 'happy-dom';
 import { render } from 'preact';
 
 const window = new Window({ url: 'http://localhost' });
-for (const name of ['window', 'document', 'navigator', 'localStorage', 'HTMLElement', 'Element', 'Node', 'MouseEvent', 'KeyboardEvent'] as const) {
+for (const name of ['window', 'document', 'navigator', 'localStorage', 'HTMLElement', 'Element', 'Node', 'Text', 'MutationObserver', 'ResizeObserver', 'DOMRect', 'Range', 'MouseEvent', 'KeyboardEvent', 'PointerEvent'] as const) {
   Object.defineProperty(globalThis, name, { configurable: true, value: name === 'window' ? window : window[name] });
 }
 globalThis.getComputedStyle = window.getComputedStyle.bind(window) as typeof getComputedStyle;
 globalThis.requestAnimationFrame = window.requestAnimationFrame.bind(window);
 globalThis.cancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+const { App } = await import('../src/App');
 const { SubmoduleDialog } = await import('../src/SubmoduleDialog');
 const { BisectDialog } = await import('../src/BisectDialog');
 const { DiagnosticsDialog } = await import('../src/DiagnosticsDialog');
+const { GitConfigDialog } = await import('../src/GitConfigDialog');
+const { FileHistoryDialog } = await import('../src/FileHistoryDialog');
+const { RepositoryManager } = await import('../src/RepositoryManager');
+const { CompareView } = await import('../src/CompareView');
 const { Modal } = await import('../src/ui/controls');
 const { LocalHistoryDialog } = await import('../src/LocalHistoryDialog');
 const { MultiRepositoryDialog } = await import('../src/MultiRepositoryDialog');
@@ -531,4 +536,307 @@ test('ShortcutsDialog and LogTable multi-commit Ctrl+Click selection work', asyn
   assert.equal(rows.length, 2);
   rows[1].dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
   assert.deepEqual(multi, [commits[0].hash, commits[1].hash]);
+});
+
+test('ShortcutsDialog closes on Ctrl+/ and CommandPalette supports multi-token, shortcut search, IME guard and Ctrl+Shift+P close', async () => {
+  let shortcutsClosed = 0;
+  render(<ShortcutsDialog onClose={() => { shortcutsClosed++; }} />, host);
+  await waitFor(() => host.textContent?.includes('Ctrl + K / Ctrl + Shift + P') && host.textContent?.includes('Ctrl + T'));
+  await tick();
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', ctrlKey: true, bubbles: true }));
+  assert.equal(shortcutsClosed, 1);
+  render(null, host);
+
+  const ran: string[] = [];
+  let paletteClosed = 0;
+  render(
+    <CommandPalette
+      commands={[
+        { id: 'view-changes', label: '切换到「提交」视图', category: '视图与导航', shortcut: 'Alt+2', run: () => ran.push('view-changes') },
+        { id: 'compare-feat', label: '比较分支：feature/auth ↔ 当前 HEAD', category: '分支比较', keywords: 'compare diff', run: () => ran.push('compare-feat') },
+      ]}
+      onClose={() => { paletteClosed++; }}
+    />,
+    host,
+  );
+  const input = host.querySelector<HTMLInputElement>('[aria-label="搜索命令、工具或分支"]')!;
+  // Multi-token search across label + category
+  input.value = '比较 auth';
+  input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await waitFor(() => host.querySelectorAll('.command-palette-item').length === 1);
+  // IME composing Enter must NOT trigger command execution
+  const composingEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true });
+  Object.defineProperty(composingEnter, 'isComposing', { value: true });
+  input.dispatchEvent(composingEnter);
+  assert.deepEqual(ran, []);
+
+  // Clear button resets query, then search by shortcut "Alt+2"
+  button('清空命令搜索').click();
+  await waitFor(() => host.querySelectorAll('.command-palette-item').length === 2);
+  input.value = 'alt+2';
+  input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await waitFor(() => host.querySelectorAll('.command-palette-item').length === 1);
+  // Ctrl+Shift+P toggles CommandPalette closed
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true, bubbles: true }));
+  assert.equal(paletteClosed, 1);
+});
+
+test('GitConfigDialog retries failed reads, skips no-op writes, and guards against double submit', async () => {
+  let failRead = true;
+  const writes: any[] = [];
+  const writeHold = deferred<void>();
+  (globalThis as any).testBackend = async (cmd: string, args: any) => {
+    if (cmd === 'read_git_config') {
+      if (failRead) throw Error('config locked');
+      return {
+        local: { userName: writes.length ? 'Ming' : 'Old', userEmail: 'm@x.dev', autocrlf: '', pullRebase: '' },
+        global: { userName: 'Global Ming', userEmail: 'g@x.dev', autocrlf: 'input', pullRebase: 'true' },
+      };
+    }
+    if (cmd === 'update_git_config') {
+      writes.push(args);
+      return writeHold.promise;
+    }
+    return undefined;
+  };
+  render(<GitConfigDialog root="C:/repo" onClose={noClose} />, host);
+  await waitFor(() => host.textContent?.includes('config locked'));
+  assert.equal(button('保存配置').disabled, true);
+
+  failRead = false;
+  button('重新读取').click();
+  await waitFor(() => host.querySelector<HTMLInputElement>('[aria-label="Git user.name"]')?.value === 'Old');
+
+  // Submitting without edits skips update_git_config
+  button('保存配置').click();
+  await waitFor(() => host.textContent?.includes('配置未发生变更'));
+  assert.equal(writes.length, 0);
+
+  // Editing user.name and double-submitting writes only once with trimmed value
+  const nameInput = host.querySelector<HTMLInputElement>('[aria-label="Git user.name"]')!;
+  nameInput.value = '  Ming  ';
+  nameInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await tick();
+  const form = host.querySelector('form')!;
+  form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0], { root: 'C:/repo', scope: 'local', key: 'user.name', value: 'Ming' });
+  writeHold.resolve();
+  await waitFor(() => host.textContent?.includes('已保存当前仓库 Git 配置'));
+});
+
+test('FileHistoryDialog guides empty initialPath, trims submitted path, and submits tree revision on Enter', async () => {
+  const calls: { cmd: string; args: any }[] = [];
+  (globalThis as any).testBackend = async (cmd: string, args: any) => {
+    calls.push({ cmd, args });
+    if (cmd === 'file_history') return { revision: 'HEAD', entries: [], hasMore: false };
+    if (cmd === 'revision_tree') return { revision: args.revision, entries: [{ path: 'src/main.ts', mode: '100644', objectHash: 'a'.repeat(40), size: 42 }], truncated: false };
+    return undefined;
+  };
+  render(<FileHistoryDialog root="C:/repo" initialPath="" onClose={noClose} />, host);
+  await waitFor(() => host.textContent?.includes('请输入仓库相对文件路径'));
+  assert.equal(calls.length, 0);
+
+  const pathInput = host.querySelector<HTMLInputElement>('[aria-label="历史文件路径"]')!;
+  pathInput.value = '  src/App.tsx  ';
+  pathInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await tick();
+  host.querySelector('form')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await waitFor(() => calls.some((c) => c.cmd === 'file_history' && c.args.path === 'src/App.tsx'));
+
+  button('浏览提交文件树').click();
+  await waitFor(() => host.querySelector('[aria-label="文件树提交 Revision"]'));
+  const revInput = host.querySelector<HTMLInputElement>('[aria-label="文件树提交 Revision"]')!;
+  revInput.value = '  v1.2.0  ';
+  revInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await tick();
+  host.querySelector('form')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await waitFor(() => calls.some((c) => c.cmd === 'revision_tree' && c.args.revision === 'v1.2.0'));
+
+  const filterInput = host.querySelector<HTMLInputElement>('[aria-label="过滤提交文件树"]')!;
+  filterInput.value = 'nonexistent';
+  filterInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await waitFor(() => host.textContent?.includes('未找到匹配 “nonexistent” 的文件'));
+});
+
+test('CompareView distinguishes commit comparison empty state and filters/navigates >5 files', async () => {
+  let changes: any[] = [];
+  (globalThis as any).testBackend = async (cmd: string) => {
+    if (cmd === 'compare_revisions') {
+      return { base: 'a'.repeat(40), target: 'b'.repeat(40), baseName: 'aaaa', targetName: 'bbbb', baseOnly: 0, targetOnly: 1, changes };
+    }
+    if (cmd === 'read_diff') {
+      return { binary: false, before: '', after: '', editable: false, truncated: false, tooLarge: false, totalLines: 0 };
+    }
+    return undefined;
+  };
+  render(<CompareView root="C:/repo" base={'a'.repeat(40)} branch={'b'.repeat(40)} onClose={noClose} />, host);
+  await waitFor(() => host.textContent?.includes('两个提交的文件内容相同'));
+  render(null, host);
+
+  changes = Array.from({ length: 6 }, (_, idx) => ({ path: `src/file-${idx}.ts`, oldPath: null, index: 'M', workTree: ' ', conflict: false }));
+  render(<CompareView root="C:/repo" base={'a'.repeat(40)} branch={'b'.repeat(40)} onClose={noClose} />, host);
+  await waitFor(() => host.querySelector('[aria-label="筛选比较变更文件"]'));
+  const listbox = host.querySelector<HTMLElement>('[aria-label="分支变更文件"]')!;
+  assert.equal(host.querySelector('.comparison-file.selected .ellipsis')?.textContent?.trim(), 'src/file-0.ts');
+  listbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  await waitFor(() => host.querySelector('.comparison-file.selected .ellipsis')?.textContent?.trim() === 'src/file-1.ts');
+
+  const filter = host.querySelector<HTMLInputElement>('[aria-label="筛选比较变更文件"]')!;
+  filter.value = 'file-5';
+  filter.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await waitFor(() => host.querySelectorAll('.comparison-file').length === 1);
+  assert.equal(host.querySelector('.comparison-file.selected .ellipsis')?.textContent?.trim(), 'src/file-5.ts');
+});
+
+test('RepositoryManager shows empty states and submits tag creation on Enter', async () => {
+  const calls: { cmd: string; args: any }[] = [];
+  (globalThis as any).testBackend = async (cmd: string, args: any) => {
+    calls.push({ cmd, args });
+    if (cmd === 'repository_management') {
+      return {
+        status: {
+          repository: { root: 'C:/repo', name: 'repo', head: 'a'.repeat(40), branch: 'main', upstream: null, ahead: 0, behind: 0, operation: 'none' },
+          changes: [],
+          branches: [{ name: 'main', full: 'refs/heads/main', current: true, remote: false, upstream: null, ahead: 0, behind: 0, hash: 'a'.repeat(40) }],
+          stashes: [],
+          remotes: [],
+        },
+        tags: [],
+        remotes: [],
+      };
+    }
+    if (cmd === 'shelf_list') return [];
+    if (cmd === 'edit_ref') return undefined;
+    return undefined;
+  };
+  render(<RepositoryManager root="C:/repo" initialTab="tags" onClose={noClose} onChanged={noChange} />, host);
+  await waitFor(() => host.textContent?.includes('当前仓库暂无标签'));
+  const tagInput = host.querySelector<HTMLInputElement>('[aria-label="新标签名称"]')!;
+  tagInput.value = 'v0.6.0';
+  tagInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await waitFor(() => !button('创建轻量标签').disabled);
+  tagInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await waitFor(() => calls.some((c) => c.cmd === 'edit_ref' && c.args.request.action === 'tag-create' && c.args.request.name === 'v0.6.0'));
+  await waitFor(() => !button('Shelf 管理').disabled);
+
+  button('Shelf 管理').click();
+  await waitFor(() => host.textContent?.includes('当前没有活动 Shelf'));
+});
+
+test('App isolates commit flags across repository switches, prunes stale selectedCommits, and falls back smoothly on Ctrl+G / Locate HEAD', async () => {
+  localStorage.clear();
+  resetAllSettings();
+  const headA = '1'.repeat(40);
+  const oldA = '2'.repeat(40);
+  const featHash = '3'.repeat(40);
+  const headB = '9'.repeat(40);
+  const makeStatus = (rootPath: string, head: string) => ({
+    repository: { root: rootPath, name: rootPath.split('/').pop()!, head, branch: 'main', upstream: null, ahead: 0, behind: 0, operation: 'none' },
+    changes: [{ path: 'a.txt', oldPath: null, index: 'M', workTree: ' ', conflict: false }],
+    branches: [
+      { name: 'main', full: 'refs/heads/main', current: true, remote: false, upstream: null, ahead: 0, behind: 0, hash: head },
+      { name: 'feature/deep', full: 'refs/heads/feature/deep', current: false, remote: false, upstream: null, ahead: 0, behind: 0, hash: featHash },
+    ],
+    stashes: [],
+    remotes: [],
+  });
+  const logQueries: any[] = [];
+  (globalThis as any).testBackend = async (cmd: string, args: any) => {
+    if (cmd === 'initial_repository') return 'C:/repo-a';
+    if (cmd === 'open_repository') return makeStatus(args.path, args.path === 'C:/repo-b' ? headB : headA);
+    if (cmd === 'repository_status') return makeStatus(args.root, args.root === 'C:/repo-b' ? headB : headA);
+    if (cmd === 'recovery_overview') return { operation: 'none', current: null, progress: null, reason: '', records: [] };
+    if (cmd === 'read_commit_template') return '';
+    if (cmd === 'close_repository') return undefined;
+    if (cmd === 'read_log') {
+      logQueries.push(args.query);
+      if (args.root === 'C:/repo-b') {
+        return { commits: [{ hash: headB, parents: [], author: 'B', email: 'b@x', time: 200, subject: 'repo b head', refs: ['HEAD -> main'] }], hasMore: false };
+      }
+      if (args.query.branch === 'refs/heads/feature/deep') {
+        return { commits: [{ hash: featHash, parents: [oldA], author: 'A', email: 'a@x', time: 150, subject: 'deep feature tip', refs: ['feature/deep'] }], hasMore: false };
+      }
+      if (args.query.offset > 0) {
+        return { commits: [{ hash: oldA, parents: [], author: 'A', email: 'a@x', time: 90, subject: 'page 2 commit', refs: [] }], hasMore: false };
+      }
+      return {
+        commits: [
+          { hash: headA, parents: [oldA], author: 'A', email: 'a@x', time: 100, subject: 'head commit', refs: ['HEAD -> main'] },
+          { hash: oldA, parents: [], author: 'A', email: 'a@x', time: 90, subject: 'first commit', refs: [] },
+        ],
+        hasMore: true,
+      };
+    }
+    if (cmd === 'commit_details') {
+      return { commit: { hash: args.revision, parents: [], author: 'A', email: 'a@x', time: 100, subject: 'detail', refs: [] }, body: '', changes: [] };
+    }
+    if (cmd === 'create_commit') return args;
+    return undefined;
+  };
+
+  render(<App />, host);
+  await waitFor(() => host.querySelectorAll('.commit-row').length === 2);
+
+  // 1. Multi-select 2 commits on Page 1, then turn to Page 2 -> ghost selection is pruned
+  const rows = host.querySelectorAll<HTMLElement>('.commit-row');
+  rows[1].dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+  await waitFor(() => host.textContent?.includes('已多选 2 个提交'));
+  button('下一页提交').click();
+  await waitFor(() => host.querySelectorAll('.commit-row').length === 1 && !host.textContent?.includes('已多选 2 个提交'));
+
+  // 2. Ctrl+G jump to branch not on current page falls back to filtering that branch & locating its tip
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', ctrlKey: true, bubbles: true }));
+  await waitFor(() => host.querySelector('.log-jump-bar input'));
+  const jumpInput = host.querySelector<HTMLInputElement>('.log-jump-bar input')!;
+  jumpInput.value = 'feature/deep';
+  jumpInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await waitFor(() => !button('定位').disabled);
+  button('定位').click();
+  await waitFor(() => logQueries.some((q) => q.branch === 'refs/heads/feature/deep') && host.textContent?.includes('deep feature tip'));
+
+  // 3. Clicking "定位 HEAD" while filtered to feature/deep clears branch filter and returns to HEAD
+  button('定位 HEAD').click();
+  await waitFor(() => logQueries.at(-1)?.branch === '' && logQueries.at(-1)?.offset === 0 && host.textContent?.includes('head commit'));
+
+  // 4. Ctrl+Shift+P opens CommandPalette and switches to Commit view
+  const paletteItem = (label: string) => {
+    const el = [...host.querySelectorAll<HTMLButtonElement>('.command-palette-item')].find((b) =>
+      b.textContent?.includes(label),
+    );
+    assert.ok(el, `palette item ${label}`);
+    return el;
+  };
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true, bubbles: true }));
+  await waitFor(() => host.querySelector('.command-palette-modal'));
+  assert.ok(host.textContent?.includes('撤销上次提交'));
+  assert.ok(host.textContent?.includes('比较分支：feature/deep'));
+  paletteItem('切换到「提交」视图').click();
+  await waitFor(() => host.querySelector('#commit-message'));
+
+  // 5. Enable --no-verify / --signoff / -S in Repo A, then open Repo B -> flags reset cleanly!
+  const findCheckbox = (label: string) => {
+    const lbl = [...host.querySelectorAll('label')].find((el) => el.textContent?.includes(label));
+    assert.ok(lbl, `checkbox label ${label}`);
+    return lbl.querySelector('input[type="checkbox"]')!;
+  };
+  findCheckbox('跳过钩子').click();
+  findCheckbox('Signed-off-by').click();
+  findCheckbox('签名 (-S)').click();
+  await waitFor(() => findCheckbox('跳过钩子').checked && findCheckbox('Signed-off-by').checked && findCheckbox('签名 (-S)').checked);
+
+  // Open Repo B via mocked dialog
+  (globalThis as any).testDialog = async () => 'C:/repo-b';
+  try {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true, bubbles: true }));
+    await waitFor(() => host.querySelector('.command-palette-modal'));
+    paletteItem('新增仓库标签…').click();
+    await waitFor(() => host.textContent?.includes('C:/repo-b'));
+    assert.equal(findCheckbox('跳过钩子').checked, false);
+    assert.equal(findCheckbox('Signed-off-by').checked, false);
+    assert.equal(findCheckbox('签名 (-S)').checked, false);
+  } finally {
+    delete (globalThis as any).testDialog;
+  }
 });

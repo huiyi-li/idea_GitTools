@@ -114,6 +114,21 @@ function historySignature(status: Status): string {
   ]);
 }
 
+function hasActiveLogFilters(filters: LogFilters): boolean {
+  return Object.entries(filters).some(([key, value]) =>
+    key === 'merge' ? value !== 'all' : key !== 'contentRegex' && Boolean(value),
+  );
+}
+
+function normalizeRefToken(rawRef: string): string {
+  return rawRef
+    .replace(/^HEAD -> /, '')
+    .replace(/^tag:\s*refs\/tags\//, '')
+    .replace(/^tag:\s*/, '')
+    .replace(/^refs\/(heads|remotes|tags)\//, '')
+    .trim();
+}
+
 const ChangeList = memo(function ChangeList({
   changes,
   selected,
@@ -524,6 +539,7 @@ export function App() {
   const activeRoot = useRef('');
   const startupOpen = useRef(true);
   const skipNextLogFetch = useRef(false);
+  const pendingLocateRef = useRef<string | null>(null);
   const draftLoadedRef = useRef(new Set<string>());
   const root = status?.repository.root ?? '';
   const message = drafts[root] ?? '';
@@ -604,6 +620,18 @@ export function App() {
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', key); };
   }, [commitContext]);
 
+  useEffect(() => {
+    if (!refContext) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setRefContext(null);
+      }
+    };
+    document.addEventListener('keydown', key);
+    return () => document.removeEventListener('keydown', key);
+  }, [refContext]);
+
   async function perform(label: string, job: () => Promise<void>) {
     if (gate.current) return false;
     gate.current = true;
@@ -682,6 +710,7 @@ export function App() {
   }
 
   function resetRepositoryUiState() {
+    pendingLocateRef.current = null;
     setChangeListTarget(null);
     setNewChangeListDialog(false);
     setNewChangeListName('');
@@ -695,12 +724,29 @@ export function App() {
     setNavigationError('');
     setRevisionInput(null);
     setInMemoryEditCommit(null);
+    setInMemoryEditPaths([]);
+    setInMemoryEditMessage('');
     setRecovery(null);
     setRecoveryError('');
     setShowRecovery(false);
     setLiveOperation(null);
     setCommitContext(null);
+    setRefContext(null);
+    setSelectedCommits([]);
+    setScrollToHash(null);
+    setJumpRefOpen(false);
+    setJumpRefInput('');
+    setDetailsFileFilter('');
+    setPreviewStash(null);
     setComparisonBranch(null);
+    setComparisonBase(undefined);
+    setCommitNoVerify(false);
+    setCommitSignoff(false);
+    setCommitGpgSign(false);
+    setCommitInlineAmend(false);
+    setConfirmUndoCommit(false);
+    setStashIncludeUntracked(true);
+    setStashKeepIndex(false);
     setMergePath(null);
     setShowHosting(false);
     setShowWorktrees(false);
@@ -714,6 +760,7 @@ export function App() {
     setManagerRevision('');
     setShowDiagnostics(false);
     setShowGitConfig(false);
+    setShowMaintenance(false);
     setShowBisect(false);
     setShowSubmodules(false);
     setHunks(null);
@@ -722,6 +769,7 @@ export function App() {
     setInteractiveBase('');
     setInteractiveAction(undefined);
     setFileHistory(false);
+    setFileHistoryRevision(null);
     setTransfer(null);
     setShowMultiRepository(false);
   }
@@ -1183,28 +1231,114 @@ export function App() {
     });
   }
 
+  function locateHead() {
+    const head = status?.repository.head;
+    if (!head) return;
+    if (view !== 'log') {
+      pendingLocateRef.current = head;
+      changeView('log');
+      if (offset > 0 || branch || search || searchInput || hasActiveLogFilters(logFilters)) {
+        setOffset(0);
+        setBranch('');
+        setSearch('');
+        setSearchInput('');
+        setLogFilters(EMPTY_FILTERS);
+      }
+      return;
+    }
+    if (page.commits.some((c) => c.hash === head)) {
+      setSelected(head);
+      setScrollToHash({ hash: head, nonce: Date.now() });
+      return;
+    }
+    const hadFilters = Boolean(branch || search || searchInput || hasActiveLogFilters(logFilters));
+    if (hadFilters || offset > 0) {
+      pendingLocateRef.current = head;
+      setOffset(0);
+      setBranch('');
+      setSearch('');
+      setSearchInput('');
+      setLogFilters(EMPTY_FILTERS);
+      setNotice(hadFilters ? '已清除当前筛选并回到首页定位 HEAD' : '已回到第一页并定位 HEAD');
+    } else if (loadingLog) {
+      pendingLocateRef.current = head;
+    } else {
+      setNotice('当前已加载日志中未找到 HEAD 提交');
+    }
+  }
+
   function jumpToRefOrHash(raw: string) {
-    const q = raw.trim().toLowerCase();
+    const trimmed = raw.trim();
+    const q = trimmed.toLowerCase();
     if (!q) return;
-    const found = page.commits.find(
-      (c) =>
-        c.hash.toLowerCase().startsWith(q) ||
-        c.refs.some((r) => r.toLowerCase().includes(q)),
+    if (q === 'head' && status?.repository.head) {
+      setJumpRefOpen(false);
+      setJumpRefInput('');
+      locateHead();
+      return;
+    }
+    const exactRefMatch = page.commits.find((c) =>
+      c.refs.some((r) => {
+        const clean = normalizeRefToken(r).toLowerCase();
+        return clean === q || r.toLowerCase() === q;
+      }),
     );
+    const hashMatch =
+      exactRefMatch ??
+      (q.length >= 4 ? page.commits.find((c) => c.hash.toLowerCase().startsWith(q)) : undefined);
+    const found =
+      hashMatch ?? page.commits.find((c) => c.refs.some((r) => r.toLowerCase().includes(q)));
     if (found) {
       setSelected(found.hash);
       setScrollToHash({ hash: found.hash, nonce: Date.now() });
       setJumpRefOpen(false);
       setJumpRefInput('');
-    } else {
-      setNotice(`当前已加载日志中未找到匹配 “${raw.trim()}” 的提交，可尝试搜索框筛选`);
+      return;
     }
+    const branches = status?.branches ?? [];
+    const exactBranch = branches.find(
+      (b) => b.name.toLowerCase() === q || b.full.toLowerCase() === q,
+    );
+    const partialBranches = exactBranch
+      ? [exactBranch]
+      : branches.filter((b) => b.name.toLowerCase().includes(q));
+    if (partialBranches.length === 1) {
+      const targetBranch = partialBranches[0];
+      pendingLocateRef.current = targetBranch.hash;
+      setBranch(targetBranch.full);
+      setSearch('');
+      setSearchInput('');
+      setLogFilters(EMPTY_FILTERS);
+      setOffset(0);
+      setJumpRefOpen(false);
+      setJumpRefInput('');
+      setNotice(`当前列表未包含 “${targetBranch.name}”，已切换至该分支日志并定位最新提交`);
+      return;
+    }
+    if (/^[0-9a-f]{4,40}$/i.test(q)) {
+      pendingLocateRef.current = q;
+      setBranch('');
+      setSearch('');
+      setSearchInput('');
+      setLogFilters({ ...EMPTY_FILTERS, revision: q });
+      setOffset(0);
+      setJumpRefOpen(false);
+      setJumpRefInput('');
+      setNotice(`当前页未包含 ${q}，已按提交 SHA 精确检索`);
+      return;
+    }
+    const filtered = Boolean(offset > 0 || branch || search || hasActiveLogFilters(logFilters));
+    setNotice(
+      filtered
+        ? `当前筛选或分页范围内未找到匹配 “${trimmed}” 的提交，可清除筛选后重试`
+        : `当前已加载日志中未找到匹配 “${trimmed}” 的提交，可尝试搜索框筛选`,
+    );
   }
 
   async function generateCommitMessage() {
     const path = root;
     if (!path || path !== activeRoot.current) return;
-    await perform('生成提交说明', async () => {
+    await perform('按本地规则生成变更摘要', async () => {
       const suggestion = await call<string>('generate_commit_message', { root: path });
       setMessage(suggestion);
     });
@@ -1343,8 +1477,10 @@ export function App() {
   }
 
   function branchAction(item: Branch, action: BranchAction) {
-    if (action === 'compare') setComparisonBranch(item.full);
-    else {
+    if (action === 'compare') {
+      setComparisonBase(undefined);
+      setComparisonBranch(item.full);
+    } else {
       const mode = action.startsWith('merge-') ? action.slice(6) as 'ff-only' | 'no-ff' | 'squash' : 'auto';
       previewHistory(action === 'rebase' ? 'rebase' : 'merge', { target: item.full, hash: item.hash, label: item.name }, mode);
     }
@@ -1457,6 +1593,19 @@ export function App() {
       .then((next) => {
         if (!current || activeRoot.current !== root) return;
         setPage(next);
+        const locateTarget = pendingLocateRef.current;
+        if (locateTarget) {
+          const needle = locateTarget.toLowerCase();
+          const matched = next.commits.find(
+            (c) => c.hash.toLowerCase() === needle || c.hash.toLowerCase().startsWith(needle),
+          );
+          pendingLocateRef.current = null;
+          if (matched) {
+            setSelected(matched.hash);
+            setScrollToHash({ hash: matched.hash, nonce: Date.now() });
+            return;
+          }
+        }
         setSelected((hash) =>
           next.commits.some((c) => c.hash === hash) ? hash : (next.commits[0]?.hash ?? null),
         );
@@ -1547,6 +1696,19 @@ export function App() {
     window.addEventListener('focus', focus);
     return () => window.removeEventListener('focus', focus);
   }, [root]);
+
+  useEffect(() => {
+    setSelectedCommits((prev) => {
+      if (!prev.length) return prev;
+      const visible = new Set(page.commits.map((c) => c.hash));
+      const next = prev.filter((hash) => visible.has(hash));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [page.commits]);
+
+  useEffect(() => {
+    setDetailsFileFilter('');
+  }, [selected]);
 
   useEffect(() => {
     setCommitTemplate('');
@@ -1673,7 +1835,12 @@ export function App() {
         setShowSettings(true);
         return;
       }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        ((!event.shiftKey && event.key.toLowerCase() === 'k') ||
+          (event.shiftKey && event.key.toLowerCase() === 'p'))
+      ) {
         event.preventDefault();
         setShowCommandPalette(true);
         return;
@@ -1729,7 +1896,19 @@ export function App() {
   const paletteCommands: PaletteCommand[] = useMemo(() => {
     if (!showCommandPalette) return [];
     const openTabRoots = new Set(openTabs.map((tab) => tab.root));
+    const hasConflicts = Boolean(status?.changes.some((c) => c.conflict));
     return [
+      { id: 'view-log', label: '切换到「日志」视图', category: '视图与导航', keywords: 'view log history 日志 历史 视图', shortcut: 'Alt+1', icon: 'toolwindows/vcs', disabled: !root, run: () => changeView('log') },
+      { id: 'view-changes', label: '切换到「提交」视图', category: '视图与导航', keywords: 'view commit changes 提交 更改 暂存 视图', shortcut: 'Alt+2', icon: 'toolwindows/commit', disabled: !root, run: () => changeView('changes') },
+      { id: 'locate-head', label: '定位到 HEAD 提交', category: '视图与导航', keywords: 'locate head current commit 定位 当前提交', icon: 'general/locate', disabled: !root || !status?.repository.head, run: () => locateHead() },
+      { id: 'jump-ref', label: '跳转到提交 / 分支 / 标签…', category: '视图与导航', keywords: 'jump goto hash branch tag 跳转', shortcut: 'Ctrl+G', icon: 'general/search', disabled: !root, run: () => { if (view !== 'log') changeView('log'); setJumpRefOpen(true); } },
+      { id: 'focus-log-search', label: '搜索提交日志…', category: '视图与导航', keywords: 'search filter log 搜索 日志 筛选', shortcut: 'Ctrl+L', icon: 'general/search', disabled: !root, run: () => { if (view !== 'log') changeView('log'); setTimeout(() => document.getElementById('text-filter')?.focus(), 0); } },
+      { id: 'undo-last-commit', label: '撤销上次提交（软重置到暂存区）…', category: '提交', keywords: 'undo last commit soft reset 撤销 上次提交 回退', icon: 'general/undo', disabled: !root || !!busy || !status?.repository.head || status.repository.operation !== 'none', run: () => { if (view !== 'changes') changeView('changes'); setConfirmUndoCommit(true); setNotice('已在提交面板展开撤销确认，点击“确认撤销”即可软回退最近一次提交'); } },
+      { id: 'amend-last-commit', label: 'Amend 修正最近一次提交…', category: '提交', keywords: 'amend reword commit 修正 最近提交', icon: 'vcs/commit', disabled: !root || !!busy || !status?.repository.head || !['none', 'rebase'].includes(status.repository.operation), run: () => setShowAmend(true) },
+      { id: 'quick-stash', label: '保存当前更改到 Stash…', category: '储藏与补丁', keywords: 'stash save wip 储藏 保存', icon: 'vcsimpl/stash', disabled: !root || !!busy || !status?.changes.length || !status.repository.head || hasConflicts, run: () => setDialog({ kind: 'stash', value: 'Work in progress' }) },
+      { id: 'quick-shelf', label: '保存当前更改到 Shelf…', category: '储藏与补丁', keywords: 'shelf shelve patch 搁置 保存', icon: 'vcs/shelf', disabled: !root || !!busy || !status?.changes.length || !status.repository.head || hasConflicts, run: () => setDialog({ kind: 'shelf', value: 'Work in progress' }) },
+      { id: 'create-branch', label: '新建并切换分支…', category: '分支', keywords: 'create new branch 新建 分支', icon: 'general/add', disabled: !root || !!busy || status?.repository.operation !== 'none', run: () => { if (status?.repository.head) void previewNavigation('HEAD', 'checkout', true); else setDialog({ kind: 'branch', value: '' }); } },
+      { id: 'checkout-revision', label: '签出标签或提交 SHA…', category: '分支', keywords: 'checkout tag sha revision 签出 标签 游离', icon: 'dvcs/branchLabel', disabled: !root || !!busy || status?.repository.operation !== 'none', run: () => setRevisionInput('') },
       { id: 'settings', label: '打开设置中心', category: '界面与设置', keywords: 'settings theme font 主题 字号', shortcut: 'Ctrl+,', icon: 'general/settings', run: () => setShowSettings(true) },
       { id: 'open-repo', label: '打开仓库 / 工作区文件夹', category: '仓库', keywords: 'open folder workspace', shortcut: 'Ctrl+O', icon: 'general/open', run: () => void chooseRepository() },
       { id: 'add-repo-tab', label: '新增仓库标签…', category: '仓库标签', keywords: 'add new tab repository', icon: 'general/add', disabled: !!busy, run: () => void openPath(undefined, false, false, false) },
@@ -1758,6 +1937,7 @@ export function App() {
       { id: 'recovery', label: '操作恢复与 Reflog', category: '历史', keywords: 'reflog recovery', icon: 'general/undo', disabled: !root || !!busy, run: () => setShowRecovery(true) },
       { id: 'ignore', label: '忽略规则 (.gitignore) 管理', category: '仓库', keywords: 'gitignore ignore', icon: 'toolwindows/commit', disabled: !root || !!busy, run: () => setIgnorePath('') },
       { id: 'diagnostics', label: 'Git 诊断信息', category: '诊断', keywords: 'diagnostics doctor', icon: 'general/settings', disabled: !root || !!busy, run: () => setShowDiagnostics(true) },
+      { id: 'toggle-console', label: '打开 / 关闭 Git Console 控制台', category: '诊断', keywords: 'console log output 控制台 命令日志', icon: 'toolwindows/vcs', run: () => setShowConsole((v) => !v) },
       { id: 'maintenance', label: '仓库清理 (Clean)、远端修剪 (Prune)、GC 与 Git LFS', category: '仓库', keywords: 'clean prune gc lfs maintenance', icon: 'general/settings', disabled: !root || !!busy, run: () => setShowMaintenance(true) },
       { id: 'shortcuts', label: '快捷键速查面板', category: '帮助', keywords: 'shortcuts keyboard keys 快捷键', shortcut: 'Ctrl+/', icon: 'general/search', run: () => setShowShortcuts(true) },
       { id: 'bisect', label: 'Git Bisect 二分排错', category: '诊断', keywords: 'bisect', icon: 'general/search', disabled: !root || !!busy, run: () => setShowBisect(true) },
@@ -1773,6 +1953,21 @@ export function App() {
           icon: 'dvcs/branchLabel',
           disabled: !!busy || status.repository.operation !== 'none',
           run: () => void previewNavigation(b.full),
+        })) ?? []),
+      ...(status?.branches
+        .filter((b) => !b.current)
+        .slice(0, 12)
+        .map((b) => ({
+          id: `compare-${b.full}`,
+          label: `比较分支：${b.name} ↔ 当前 HEAD`,
+          category: '分支比较',
+          keywords: `compare diff branch 比较 对比 ${b.name}`,
+          icon: 'vcs/diff',
+          disabled: !!busy || !status.repository.head,
+          run: () => {
+            setComparisonBase(undefined);
+            setComparisonBranch(b.full);
+          },
         })) ?? []),
       ...openTabs
         .filter((tab) => tab.root !== root)
@@ -1797,7 +1992,7 @@ export function App() {
           run: () => void openPath(p),
         })),
     ];
-  }, [showCommandPalette, busy, root, openTabs, recent, status, target?.revision, selected]);
+  }, [showCommandPalette, busy, root, openTabs, recent, status, target?.revision, selected, view, offset, branch, search, searchInput, logFilters, page.commits, loadingLog]);
 
   const otherRecent = useMemo(() => recent.filter((path) => path !== root), [recent, root]);
   const handleSelectCommit = useCallback((commit: Commit) => {
@@ -2103,18 +2298,23 @@ export function App() {
                           )}
                         </span>
                         <button aria-expanded={showLogFilters} onClick={() => setShowLogFilters(!showLogFilters)}>
-                          高级筛选{Object.entries(logFilters).some(([key, value]) => key === 'merge' ? value !== 'all' : key !== 'contentRegex' && Boolean(value)) ? ' · 已启用' : ''}
+                          高级筛选{hasActiveLogFilters(logFilters) ? ' · 已启用' : ''}
                         </button>
+                        {hasActiveLogFilters(logFilters) && (
+                          <ToolButton
+                            icon="general/close"
+                            label="清除高级筛选"
+                            onClick={() => {
+                              setLogFilters(EMPTY_FILTERS);
+                              setOffset(0);
+                            }}
+                          />
+                        )}
                         <button
                           type="button"
                           disabled={!status.repository.head}
-                          title="定位并选中当前 HEAD 提交"
-                          onClick={() => {
-                            if (status.repository.head) {
-                              setSelected(status.repository.head);
-                              setScrollToHash({ hash: status.repository.head, nonce: Date.now() });
-                            }
-                          }}
+                          title="定位并选中当前 HEAD 提交（若被筛选或不在首页将自动回到首页定位）"
+                          onClick={() => locateHead()}
                         >
                           定位 HEAD
                         </button>
@@ -2643,7 +2843,7 @@ export function App() {
                       </label>
                     </div>
                     <div class="commit-helper-row">
-                      <button type="button" title="根据已暂存文件的变更类型和路径，使用本地规则生成提交说明摘要" disabled={!!busy || !stagedFiles.length} onClick={() => void generateCommitMessage()}>生成变更摘要</button>
+                      <button type="button" aria-label="生成变更摘要" title="根据已暂存文件的变更类型和路径，使用纯本地规则拼接提交摘要（无 AI）" disabled={!!busy || !stagedFiles.length} onClick={() => void generateCommitMessage()}>按暂存路径生成摘要</button>
                       {commitTemplate && (
                         <button type="button" title="从仓库 commit.template 载入提交模板" disabled={!!busy} onClick={() => setMessage(commitTemplate)}>载入模板</button>
                       )}

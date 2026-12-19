@@ -85,14 +85,18 @@ export const messagesZhTW: Record<I18nKey, string> = {
   'settings.autoDownload.desc': '在背景自動下載經簽章驗證的安裝套件並於重啟時安裝',
 
   'settings.shortcuts.group': '常用鍵盤快速鍵',
+  'settings.shortcut.commandPalette': '開啟命令面板',
   'settings.shortcut.openRepo': '開啟儲存庫 / 工作區',
+  'settings.shortcut.switchView': '切換日誌 / 提交檢視',
   'settings.shortcut.updateProject': '更新專案 (Pull / Auto-Shelf)',
   'settings.shortcut.openSettings': '開啟設定中心',
   'settings.shortcut.refresh': '重新整理儲存庫狀態與日誌',
+  'settings.shortcut.jumpRef': '跳轉至提交 / 分支 / 標籤',
   'settings.shortcut.nextDiff': '跳至下一處 / 上一處差異',
   'settings.shortcut.saveEdit': '輕量編輯儲存修改',
   'settings.shortcut.commit': '提交暫存內容',
   'settings.shortcut.focusLogSearch': '聚焦提交日誌搜尋框',
+  'settings.shortcut.shortcutsHelp': '開啟 / 關閉快速鍵速查',
 
   'settings.reset.group': '重設設定',
   'settings.reset.title': '復原全部預設設定',
@@ -103,7 +107,9 @@ export const messagesZhTW: Record<I18nKey, string> = {
   'settings.footerHint': '所有設定變更會自動即時儲存並生效',
 
   // Command Palette
+  'palette.title': '命令面板',
   'palette.placeholder': '輸入命令名稱或快速鍵搜尋...',
+  'palette.clearSearch': '清空命令搜尋',
   'palette.empty': '找不到符合的命令',
   'palette.footerHint': '↑↓ 選擇 · Enter 執行 · Esc 關閉',
 

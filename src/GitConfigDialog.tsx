@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { call, type GitConfigSummary, type GitConfigValues } from './api';
 import { Modal } from './ui/controls';
 
@@ -22,23 +22,42 @@ export function GitConfigDialog({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const gate = useRef(false);
+  const readGen = useRef(0);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
 
   async function load() {
+    if (gate.current) return;
+    const id = ++readGen.current;
+    gate.current = true;
     setBusy(true);
     setError('');
     try {
       const next = await call<GitConfigSummary>('read_git_config', { root });
+      if (readGen.current !== id) return;
       setSummary(next);
-      setDraft(next[scope]);
+      setDraft(next[scopeRef.current]);
     } catch (e) {
-      setError(String(e));
+      if (readGen.current === id) setError(String(e));
     } finally {
-      setBusy(false);
+      if (readGen.current === id) {
+        gate.current = false;
+        setBusy(false);
+      }
     }
   }
 
   useEffect(() => {
+    gate.current = false;
+    setSummary(null);
+    setDraft(EMPTY);
+    setNotice('');
     void load();
+    return () => {
+      readGen.current++;
+      gate.current = false;
+    };
   }, [root]);
 
   useEffect(() => {
@@ -47,7 +66,9 @@ export function GitConfigDialog({
 
   async function save(event: Event) {
     event.preventDefault();
-    if (!summary || busy) return;
+    if (!summary || busy || gate.current) return;
+    const id = ++readGen.current;
+    gate.current = true;
     setBusy(true);
     setError('');
     setNotice('');
@@ -59,19 +80,29 @@ export function GitConfigDialog({
       ['pull.rebase', current.pullRebase, draft.pullRebase],
     ];
     try {
+      let updated = 0;
       for (const [key, before, after] of pairs) {
         if (before.trim() !== after.trim()) {
           await call('update_git_config', { root, scope, key, value: after.trim() });
+          updated++;
         }
       }
+      if (!updated) {
+        setNotice('配置未发生变更');
+        return;
+      }
       const fresh = await call<GitConfigSummary>('read_git_config', { root });
+      if (readGen.current !== id) return;
       setSummary(fresh);
       setDraft(fresh[scope]);
       setNotice(scope === 'local' ? '已保存当前仓库 Git 配置' : '已保存全局 Git 配置');
     } catch (e) {
-      setError(String(e));
+      if (readGen.current === id) setError(String(e));
     } finally {
-      setBusy(false);
+      if (readGen.current === id) {
+        gate.current = false;
+        setBusy(false);
+      }
     }
   }
 
@@ -174,6 +205,17 @@ export function GitConfigDialog({
           </p>
         )}
         <div class="modal-actions">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setNotice('');
+              void load();
+            }}
+          >
+            重新读取
+          </button>
+          <span class="spacer" />
           <button type="button" disabled={busy} onClick={onClose}>
             关闭
           </button>

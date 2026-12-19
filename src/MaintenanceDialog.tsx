@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { call, type CleanEntry, type LfsStatus, type RemoteSummary } from './api';
 import { Modal, ToolButton } from './ui/controls';
 
@@ -27,32 +27,38 @@ export function MaintenanceDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const gate = useRef(false);
+  const readGen = useRef(0);
 
   async function loadClean(ignored: boolean) {
+    const id = ++readGen.current;
     setLoading(true);
     setError('');
     setConfirmClean(false);
     try {
       const list = await call<CleanEntry[]>('preview_clean', { root, includeIgnored: ignored });
+      if (readGen.current !== id) return;
       setEntries(list);
       setSelected(list.filter((item) => !item.ignored).map((item) => item.path));
     } catch (e) {
-      setError(String(e));
+      if (readGen.current === id) setError(String(e));
     } finally {
-      setLoading(false);
+      if (readGen.current === id) setLoading(false);
     }
   }
 
   async function loadLfs() {
+    const id = ++readGen.current;
     setLoading(true);
     setError('');
     try {
       const status = await call<LfsStatus>('lfs_status', { root });
+      if (readGen.current !== id) return;
       setLfs(status);
     } catch (e) {
-      setError(String(e));
+      if (readGen.current === id) setError(String(e));
     } finally {
-      setLoading(false);
+      if (readGen.current === id) setLoading(false);
     }
   }
 
@@ -61,10 +67,14 @@ export function MaintenanceDialog({
     setNotice('');
     if (tab === 'clean') void loadClean(includeIgnored);
     else if (tab === 'lfs') void loadLfs();
+    return () => {
+      readGen.current++;
+    };
   }, [root, tab, includeIgnored]);
 
   async function executeClean() {
-    if (busy || !selected.length) return;
+    if (gate.current || busy || !selected.length) return;
+    gate.current = true;
     setBusy(true);
     setError('');
     setNotice('');
@@ -77,12 +87,14 @@ export function MaintenanceDialog({
     } catch (e) {
       setError(String(e));
     } finally {
+      gate.current = false;
       setBusy(false);
     }
   }
 
   async function pruneRemote(remoteName: string) {
-    if (busy) return;
+    if (gate.current || busy) return;
+    gate.current = true;
     setBusy(true);
     setError('');
     setNotice('');
@@ -93,12 +105,14 @@ export function MaintenanceDialog({
     } catch (e) {
       setError(String(e));
     } finally {
+      gate.current = false;
       setBusy(false);
     }
   }
 
   async function runGc(aggressive: boolean) {
-    if (busy) return;
+    if (gate.current || busy) return;
+    gate.current = true;
     setBusy(true);
     setError('');
     setNotice('');
@@ -109,12 +123,14 @@ export function MaintenanceDialog({
     } catch (e) {
       setError(String(e));
     } finally {
+      gate.current = false;
       setBusy(false);
     }
   }
 
   async function runLfs(action: 'pull' | 'fetch' | 'prune') {
-    if (busy) return;
+    if (gate.current || busy) return;
+    gate.current = true;
     setBusy(true);
     setError('');
     setNotice('');
@@ -126,6 +142,7 @@ export function MaintenanceDialog({
     } catch (e) {
       setError(String(e));
     } finally {
+      gate.current = false;
       setBusy(false);
     }
   }
@@ -296,7 +313,7 @@ export function MaintenanceDialog({
                   </button>
                 </div>
               </div>
-              {lfs.files.length > 0 && (
+              {lfs.files.length > 0 ? (
                 <div class="submodule-list" aria-label="LFS 跟踪文件列表">
                   {lfs.files.map((file) => (
                     <div class="submodule-row" key={file}>
@@ -304,6 +321,8 @@ export function MaintenanceDialog({
                     </div>
                   ))}
                 </div>
+              ) : (
+                <p class="utility-state muted">当前仓库暂无已检出的 Git LFS 跟踪文件。</p>
               )}
             </>
           ) : null}

@@ -5,6 +5,17 @@ import type { GraphRow } from './shared/types';
 import type { Commit } from './api';
 
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
+const timeFormatCache = new Map<number, string>();
+function formatCommitTime(epochSeconds: number): string {
+  const cached = timeFormatCache.get(epochSeconds);
+  if (cached !== undefined) return cached;
+  const formatted = date.format(epochSeconds * 1000);
+  if (timeFormatCache.size >= 4096) {
+    timeFormatCache.delete(timeFormatCache.keys().next().value!);
+  }
+  timeFormatCache.set(epochSeconds, formatted);
+  return formatted;
+}
 const ROW_HEIGHT = 26;
 const HEADER_HEIGHT = 25;
 const OVERSCAN = 8;
@@ -170,7 +181,7 @@ export const LogTable = memo(function LogTable({
   onRefContextMenu?: (refName: string, commit: Commit, x: number, y: number) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [scrollTop, setScrollTop] = useState(0);
+  const [scrollRow, setScrollRow] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(720);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
@@ -184,6 +195,9 @@ export const LogTable = memo(function LogTable({
   selectedRef.current = selected;
   const selectedHashesRef = useRef(selectedHashes ?? []);
   selectedHashesRef.current = selectedHashes ?? [];
+  const shiftAnchorRef = useRef<string | null>(null);
+
+  const selectedHashSet = useMemo(() => new Set(selectedHashes ?? []), [selectedHashes]);
 
   const { rows, width, formattedTimes, indexByHash, childByParent } = useMemo(() => {
     const graph = new GraphLayout();
@@ -194,7 +208,7 @@ export const LogTable = memo(function LogTable({
       const candidate = row.width * 12 + 20;
       if (candidate > maxW) maxW = candidate;
     }
-    const times = commits.map((commit) => date.format(commit.time * 1000));
+    const times = commits.map((commit) => formatCommitTime(commit.time));
     const indexMap = new Map<string, number>();
     const childMap = new Map<string, Commit>();
     for (let i = 0; i < commits.length; i++) {
@@ -213,6 +227,11 @@ export const LogTable = memo(function LogTable({
     };
   }, [commits]);
 
+  const commitsRef = useRef(commits);
+  commitsRef.current = commits;
+  const indexByHashRef = useRef(indexByHash);
+  indexByHashRef.current = indexByHash;
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -226,6 +245,18 @@ export const LogTable = memo(function LogTable({
     return () => observer.disconnect();
   }, []);
 
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const contentHeight = HEADER_HEIGHT + commits.length * ROW_HEIGHT;
+    const maxScrollTop = el.clientHeight > 0 ? Math.max(0, contentHeight - el.clientHeight) : contentHeight;
+    if (el.scrollTop > maxScrollTop) {
+      el.scrollTop = maxScrollTop;
+    }
+    const clampedRow = Math.floor(Math.max(0, Math.min(el.scrollTop, maxScrollTop) - HEADER_HEIGHT) / ROW_HEIGHT);
+    setScrollRow((prev) => (prev > clampedRow ? clampedRow : prev));
+  }, [commits.length, viewportHeight]);
+
   const rafRef = useRef(0);
   useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); }, []);
   const handleScroll = useCallback(() => {
@@ -233,7 +264,9 @@ export const LogTable = memo(function LogTable({
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = 0;
       const el = containerRef.current;
-      if (el) setScrollTop(el.scrollTop);
+      if (!el) return;
+      const nextRow = Math.floor(Math.max(0, el.scrollTop - HEADER_HEIGHT) / ROW_HEIGHT);
+      setScrollRow((prev) => (prev === nextRow ? prev : nextRow));
     });
   }, []);
 
@@ -242,42 +275,51 @@ export const LogTable = memo(function LogTable({
     if (!el) return;
     const rowTop = targetIndex * ROW_HEIGHT;
     const rowBottom = rowTop + ROW_HEIGHT;
+    const effectiveClientHeight = el.clientHeight > 0 ? el.clientHeight : 720;
     const visibleTop = el.scrollTop;
-    const visibleBottom = visibleTop + Math.max(0, el.clientHeight - HEADER_HEIGHT);
+    const visibleBottom = visibleTop + Math.max(0, effectiveClientHeight - HEADER_HEIGHT);
+    let nextScroll = el.scrollTop;
     if (rowTop < visibleTop) {
-      el.scrollTop = rowTop;
+      nextScroll = rowTop;
+      el.scrollTop = nextScroll;
     } else if (rowBottom > visibleBottom) {
-      el.scrollTop = Math.max(0, rowBottom - Math.max(ROW_HEIGHT, el.clientHeight - HEADER_HEIGHT));
+      nextScroll = Math.max(0, rowBottom - Math.max(ROW_HEIGHT, effectiveClientHeight - HEADER_HEIGHT));
+      el.scrollTop = nextScroll;
     }
+    const nextRow = Math.floor(Math.max(0, nextScroll - HEADER_HEIGHT) / ROW_HEIGHT);
+    setScrollRow((prev) => (prev === nextRow ? prev : nextRow));
   }, []);
 
-  const handleSelect = useCallback(
-    (commit: Commit, event?: MouseEvent) => {
-      if (onMultiSelectRef.current && event && (event.ctrlKey || event.metaKey)) {
-        const current = new Set(selectedHashesRef.current);
-        if (current.size === 0 && selectedRef.current) current.add(selectedRef.current);
-        if (current.has(commit.hash)) current.delete(commit.hash);
-        else current.add(commit.hash);
-        onMultiSelectRef.current([...current]);
+  const handleSelect = useCallback((commit: Commit, event?: MouseEvent) => {
+    const list = commitsRef.current;
+    const idxMap = indexByHashRef.current;
+    if (onMultiSelectRef.current && event && (event.ctrlKey || event.metaKey)) {
+      const current = new Set(selectedHashesRef.current);
+      if (current.size === 0 && selectedRef.current) current.add(selectedRef.current);
+      if (current.has(commit.hash)) current.delete(commit.hash);
+      else current.add(commit.hash);
+      shiftAnchorRef.current = commit.hash;
+      onMultiSelectRef.current([...current]);
+      onSelectRef.current(commit);
+      return;
+    }
+    if (onMultiSelectRef.current && event && event.shiftKey && (shiftAnchorRef.current || selectedRef.current)) {
+      const anchorHash = shiftAnchorRef.current ?? selectedRef.current!;
+      const anchorIdx = idxMap.get(anchorHash);
+      const targetIdx = idxMap.get(commit.hash);
+      if (anchorIdx !== undefined && targetIdx !== undefined) {
+        if (!shiftAnchorRef.current) shiftAnchorRef.current = anchorHash;
+        const from = Math.min(anchorIdx, targetIdx);
+        const to = Math.max(anchorIdx, targetIdx);
+        onMultiSelectRef.current(list.slice(from, to + 1).map((c) => c.hash));
         onSelectRef.current(commit);
         return;
       }
-      if (onMultiSelectRef.current && event && event.shiftKey && selectedRef.current) {
-        const anchorIdx = indexByHash.get(selectedRef.current);
-        const targetIdx = indexByHash.get(commit.hash);
-        if (anchorIdx !== undefined && targetIdx !== undefined) {
-          const from = Math.min(anchorIdx, targetIdx);
-          const to = Math.max(anchorIdx, targetIdx);
-          onMultiSelectRef.current(commits.slice(from, to + 1).map((c) => c.hash));
-          onSelectRef.current(commit);
-          return;
-        }
-      }
-      if (selectedHashesRef.current.length) onMultiSelectRef.current?.([]);
-      onSelectRef.current(commit);
-    },
-    [commits, indexByHash],
-  );
+    }
+    shiftAnchorRef.current = commit.hash;
+    if (selectedHashesRef.current.length) onMultiSelectRef.current?.([]);
+    onSelectRef.current(commit);
+  }, []);
 
   const handleContextMenu = useCallback((commit: Commit, x: number, y: number) => {
     onContextMenuRef.current?.(commit, x, y);
@@ -300,31 +342,46 @@ export const LogTable = memo(function LogTable({
 
   const handleJump = useCallback(
     (hash: string) => {
-      const idx = indexByHash.get(hash);
-      if (idx !== undefined) {
+      const idx = indexByHashRef.current.get(hash);
+      const target = idx !== undefined ? commitsRef.current[idx] : undefined;
+      if (idx !== undefined && target) {
         ensureIndexVisible(idx);
-        onSelectRef.current(commits[idx]);
+        onSelectRef.current(target);
       }
     },
-    [commits, indexByHash, ensureIndexVisible],
+    [ensureIndexVisible],
   );
 
-  const selectIndex = (targetIndex: number) => {
+  const selectIndex = (targetIndex: number, extendSelection = false) => {
+    if (!commits.length) return;
     const clamped = Math.max(0, Math.min(commits.length - 1, targetIndex));
     const commit = commits[clamped];
     if (commit) {
       ensureIndexVisible(clamped);
+      if (extendSelection && onMultiSelectRef.current && (shiftAnchorRef.current || selectedRef.current)) {
+        const anchorHash = shiftAnchorRef.current ?? selectedRef.current!;
+        const anchorIdx = indexByHash.get(anchorHash);
+        if (anchorIdx !== undefined) {
+          if (!shiftAnchorRef.current) shiftAnchorRef.current = anchorHash;
+          const from = Math.min(anchorIdx, clamped);
+          const to = Math.max(anchorIdx, clamped);
+          onMultiSelectRef.current(commits.slice(from, to + 1).map((c) => c.hash));
+        }
+      } else {
+        shiftAnchorRef.current = commit.hash;
+        if (selectedHashesRef.current.length) onMultiSelectRef.current?.([]);
+      }
       onSelectRef.current(commit);
     }
   };
-  const selectOffset = (offset: number) => {
+  const selectOffset = (offset: number, extendSelection = false) => {
     const index = selected ? (indexByHash.get(selected) ?? -1) : -1;
-    selectIndex((index < 0 ? 0 : index) + offset);
+    selectIndex((index < 0 ? 0 : index) + offset, extendSelection);
   };
 
-  const effectiveScroll = Math.max(0, scrollTop - HEADER_HEIGHT);
-  const startIndex = Math.max(0, Math.floor(effectiveScroll / ROW_HEIGHT) - OVERSCAN);
   const visibleCount = Math.ceil(viewportHeight / ROW_HEIGHT) + OVERSCAN * 2;
+  const maxStartIndex = Math.max(0, commits.length - visibleCount);
+  const startIndex = Math.min(Math.max(0, scrollRow - OVERSCAN), maxStartIndex);
   const endIndex = Math.min(commits.length, startIndex + visibleCount);
   const topSpacer = startIndex * ROW_HEIGHT;
   const bottomSpacer = Math.max(0, (commits.length - endIndex) * ROW_HEIGHT);
@@ -340,16 +397,16 @@ export const LogTable = memo(function LogTable({
       onKeyDown={(event) => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault();
-          selectOffset(event.key === 'ArrowDown' ? 1 : -1);
+          selectOffset(event.key === 'ArrowDown' ? 1 : -1, event.shiftKey);
         } else if (event.key === 'PageDown' || event.key === 'PageUp') {
           event.preventDefault();
-          selectOffset(event.key === 'PageDown' ? 15 : -15);
+          selectOffset(event.key === 'PageDown' ? 15 : -15, event.shiftKey);
         } else if (event.key === 'Home') {
           event.preventDefault();
-          selectIndex(0);
+          selectIndex(0, event.shiftKey);
         } else if (event.key === 'End') {
           event.preventDefault();
-          selectIndex(commits.length - 1);
+          selectIndex(commits.length - 1, event.shiftKey);
         } else if (event.key === 'ArrowRight') {
           const idx = selected ? indexByHash.get(selected) : undefined;
           const parentHash = idx !== undefined ? commits[idx].parents[0] : undefined;
@@ -379,7 +436,7 @@ export const LogTable = memo(function LogTable({
       {topSpacer > 0 && <div style={{ height: `${topSpacer}px` }} aria-hidden="true" />}
       {commits.slice(startIndex, endIndex).map((commit, offset) => {
         const i = startIndex + offset;
-        const isMulti = selectedHashes?.includes(commit.hash) ?? false;
+        const isMulti = selectedHashSet.has(commit.hash);
         return (
           <CommitRow
             key={commit.hash}

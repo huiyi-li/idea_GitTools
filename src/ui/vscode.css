@@ -37,6 +37,7 @@ body.ij-vscode {
   --fg-disabled: var(--vscode-disabledForeground);
   --fg-link: var(--vscode-textLink-foreground);
   --fg-error: var(--vscode-errorForeground);
+  --fg-danger: var(--vscode-errorForeground);
   --fg-warning: var(--vscode-editorWarning-foreground);
   --diff-insert-bg: rgba(79, 156, 73, 0.2);
   --diff-delete-bg: rgba(222, 106, 102, 0.2);
@@ -61,6 +62,7 @@ body.ij-vscode {
   --ref-remote: var(--vscode-charts-purple);
   --ref-tag: var(--vscode-descriptionForeground);
   --diff-added: var(--vscode-gitDecoration-addedResourceForeground);
+  --fg-added: var(--vscode-gitDecoration-addedResourceForeground);
   --diff-deleted: var(--vscode-gitDecoration-deletedResourceForeground);
   --scrollbar: var(--vscode-scrollbarSlider-background);
   --scrollbar-hover: var(--vscode-scrollbarSlider-hoverBackground);

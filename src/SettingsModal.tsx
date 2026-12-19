@@ -7,7 +7,7 @@ import {
   type UpdateAutoClean,
   type UpdateStrategy,
 } from './state/settings';
-import { LOCALE_OPTIONS, useI18n, type LocaleType } from './i18n';
+import { type I18nKey, LOCALE_OPTIONS, useI18n, type LocaleType } from './i18n';
 import { Icon, Modal, ToolButton } from './ui/controls';
 import { Kbd, SegmentedControl, SettingsRow, Switch } from './ui/primitives';
 import './settings.css';
@@ -22,15 +22,19 @@ const SECTIONS: { id: SettingsSection; label: string; icon: string }[] = [
   { id: 'updates', label: '更新与快捷键', icon: 'toolwindows/vcs' },
 ];
 
-const SHORTCUTS: { label: string; keys: string }[] = [
-  { label: '打开仓库 / 工作区', keys: 'Ctrl + O' },
-  { label: '更新项目 (Pull / Auto-Shelf)', keys: 'Ctrl + T' },
-  { label: '打开设置中心', keys: 'Ctrl + ,' },
-  { label: '刷新仓库状态与日志', keys: 'F5' },
-  { label: '跳至下一处 / 上一处差异', keys: 'F7 / Shift+F7' },
-  { label: '轻量编辑保存修改', keys: 'Ctrl + S' },
-  { label: '提交暂存内容', keys: 'Ctrl + Enter' },
-  { label: '聚焦提交日志搜索框', keys: 'Ctrl + L' },
+const SHORTCUTS: { labelKey: I18nKey; keys: string }[] = [
+  { labelKey: 'settings.shortcut.commandPalette', keys: 'Ctrl + K / Ctrl + Shift + P' },
+  { labelKey: 'settings.shortcut.openRepo', keys: 'Ctrl + O' },
+  { labelKey: 'settings.shortcut.switchView', keys: 'Alt + 1 / Alt + 2' },
+  { labelKey: 'settings.shortcut.updateProject', keys: 'Ctrl + T' },
+  { labelKey: 'settings.shortcut.openSettings', keys: 'Ctrl + ,' },
+  { labelKey: 'settings.shortcut.refresh', keys: 'F5' },
+  { labelKey: 'settings.shortcut.jumpRef', keys: 'Ctrl + G' },
+  { labelKey: 'settings.shortcut.nextDiff', keys: 'F7 / Shift+F7' },
+  { labelKey: 'settings.shortcut.saveEdit', keys: 'Ctrl + S' },
+  { labelKey: 'settings.shortcut.commit', keys: 'Ctrl + Enter' },
+  { labelKey: 'settings.shortcut.focusLogSearch', keys: 'Ctrl + L' },
+  { labelKey: 'settings.shortcut.shortcutsHelp', keys: 'Ctrl + /' },
 ];
 
 export function SettingsModal({
@@ -90,6 +94,15 @@ export function SettingsModal({
             value={query}
             onInput={(event) => setQuery(event.currentTarget.value)}
           />
+          {query && (
+            <button
+              type="button"
+              aria-label="清空设置搜索"
+              onClick={() => setQuery('')}
+            >
+              ×
+            </button>
+          )}
         </label>
         <ToolButton icon="general/close" label="关闭设置中心" onClick={onClose} />
       </header>
@@ -458,7 +471,7 @@ export function SettingsModal({
                     <div class="settings-shortcuts-grid">
                       {SHORTCUTS.map((item) => (
                         <div class="settings-shortcut-item" key={item.keys}>
-                          <span>{item.label}</span>
+                          <span>{t(item.labelKey)}</span>
                           <Kbd>{item.keys}</Kbd>
                         </div>
                       ))}
@@ -468,7 +481,7 @@ export function SettingsModal({
               </section>
             )}
           {q && !matchedAny && (
-            <div class="empty">未找到与“{query.trim()}”匹配的设置项</div>
+            <div class="empty">{t('settings.noMatches', { query: query.trim() })}</div>
           )}
         </main>
       </div>

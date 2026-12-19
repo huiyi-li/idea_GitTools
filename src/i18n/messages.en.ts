@@ -85,14 +85,18 @@ export const messagesEn: Record<I18nKey, string> = {
   'settings.autoDownload.desc': 'Download signed installer packages in the background and install on restart',
 
   'settings.shortcuts.group': 'Keyboard Shortcuts',
+  'settings.shortcut.commandPalette': 'Open Command Palette',
   'settings.shortcut.openRepo': 'Open Repository / Workspace',
+  'settings.shortcut.switchView': 'Switch Log / Commit View',
   'settings.shortcut.updateProject': 'Update Project (Pull / Auto-Shelf)',
   'settings.shortcut.openSettings': 'Open Settings',
   'settings.shortcut.refresh': 'Refresh Repository Status & Log',
+  'settings.shortcut.jumpRef': 'Jump to Commit / Branch / Tag',
   'settings.shortcut.nextDiff': 'Jump to Next / Previous Diff',
   'settings.shortcut.saveEdit': 'Save Lightweight Edit',
   'settings.shortcut.commit': 'Commit Staged Changes',
   'settings.shortcut.focusLogSearch': 'Focus Commit Log Search',
+  'settings.shortcut.shortcutsHelp': 'Toggle Keyboard Shortcuts',
 
   'settings.reset.group': 'Reset Settings',
   'settings.reset.title': 'Restore All Default Settings',
@@ -103,7 +107,9 @@ export const messagesEn: Record<I18nKey, string> = {
   'settings.footerHint': 'All setting changes are saved and applied in real time',
 
   // Command Palette
+  'palette.title': 'Command Palette',
   'palette.placeholder': 'Search commands or shortcuts...',
+  'palette.clearSearch': 'Clear command search',
   'palette.empty': 'No matching commands found',
   'palette.footerHint': '↑↓ Select · Enter Run · Esc Close',
 

@@ -83,14 +83,18 @@ export const messagesZhCN = {
   'settings.autoDownload.desc': '在后台自动下载经签名校验的安装包并在重启时安装',
 
   'settings.shortcuts.group': '常用键盘快捷键',
+  'settings.shortcut.commandPalette': '打开命令面板',
   'settings.shortcut.openRepo': '打开仓库 / 工作区',
+  'settings.shortcut.switchView': '切换日志 / 提交视图',
   'settings.shortcut.updateProject': '更新项目 (Pull / Auto-Shelf)',
   'settings.shortcut.openSettings': '打开设置中心',
   'settings.shortcut.refresh': '刷新仓库状态与日志',
+  'settings.shortcut.jumpRef': '跳转到提交 / 分支 / 标签',
   'settings.shortcut.nextDiff': '跳至下一处 / 上一处差异',
   'settings.shortcut.saveEdit': '轻量编辑保存修改',
   'settings.shortcut.commit': '提交暂存内容',
   'settings.shortcut.focusLogSearch': '聚焦提交日志搜索框',
+  'settings.shortcut.shortcutsHelp': '打开 / 关闭快捷键速查',
 
   'settings.reset.group': '重置设置',
   'settings.reset.title': '恢复全部默认设置',
@@ -101,7 +105,9 @@ export const messagesZhCN = {
   'settings.footerHint': '所有设置变更会自动实时保存并生效',
 
   // Command Palette
+  'palette.title': '命令面板',
   'palette.placeholder': '输入命令名称或快捷键搜索...',
+  'palette.clearSearch': '清空命令搜索',
   'palette.empty': '未找到匹配的命令',
   'palette.footerHint': '↑↓ 选择 · Enter 执行 · Esc 关闭',
 

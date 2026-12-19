@@ -170,7 +170,10 @@ export function FileHistoryDialog({
           class="inline-actions"
           onSubmit={(event) => {
             event.preventDefault();
-            setPath(input);
+            const nextPath = input.trim();
+            if (!nextPath) return;
+            setInput(nextPath);
+            setPath(nextPath);
             setOffset(0);
             setTarget(null);
             setBefore(undefined);
@@ -225,7 +228,13 @@ export function FileHistoryDialog({
           </button>
         </form>
       ) : (
-        <div class="inline-actions">
+        <form
+          class="inline-actions"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setDebouncedTreeRevision(treeRevisionInput.trim() || 'HEAD');
+          }}
+        >
           <label>
             提交 Revision
             <input
@@ -244,7 +253,7 @@ export function FileHistoryDialog({
               placeholder="输入文件名或目录筛选…"
             />
           </label>
-        </div>
+        </form>
       )}
       <div class="inline-actions modal-tab-bar">
         <div class="ui-segmented" role="tablist" aria-label="文件历史视图">
@@ -320,7 +329,12 @@ export function FileHistoryDialog({
           {error}
         </p>
       )}
-      {(tab === 'history' || tab === 'selection') && (
+      {tab !== 'tree' && !path.trim() && !busy && (
+        <p class="muted">
+          请输入仓库相对文件路径并按回车读取历史，或切换到「浏览提交文件树」直接选取文件。
+        </p>
+      )}
+      {(tab === 'history' || tab === 'selection') && path.trim() && (
         <div class="hunk-list">
           {before && (
             <p>
@@ -356,8 +370,11 @@ export function FileHistoryDialog({
           ))}
         </div>
       )}
-      {tab === 'blame' && (
+      {tab === 'blame' && path.trim() && (
         <div class="hunk-list">
+          {!busy && !error && blame?.lines.length === 0 && (
+            <p class="muted">此文件为空或暂无可显示的 Blame 行记录。</p>
+          )}
           <table class="blame-table">
             <tbody>
               {blame?.lines.map((line) => (
@@ -395,6 +412,13 @@ export function FileHistoryDialog({
             {filteredTreeEntries.length} 个匹配文件
             {revisionTree?.truncated ? '（已截断前 10,000 个文件）' : ''}
           </p>
+          {!busy && !error && revisionTree && filteredTreeEntries.length === 0 && (
+            <p class="muted">
+              {treeFilter.trim()
+                ? `未找到匹配 “${treeFilter.trim()}” 的文件。`
+                : '此提交下没有可显示的文件记录。'}
+            </p>
+          )}
           {filteredTreeEntries.slice(0, 300).map((item) => (
             <section class="hunk-item" key={item.path}>
               <div>

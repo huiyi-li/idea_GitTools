@@ -111,9 +111,11 @@ export function previewCursorSupport(
               }
               window.removeEventListener('mousemove', onMove);
               window.removeEventListener('mouseup', cleanup);
+              window.removeEventListener('blur', cleanup);
             };
             window.addEventListener('mousemove', onMove);
             window.addEventListener('mouseup', cleanup);
+            window.addEventListener('blur', cleanup);
           }
         }
         return false;
@@ -254,8 +256,10 @@ export const diffLineHighlights = ViewPlugin.fromClass(
 );
 
 const wordDiffCache = new Map<string, [number, number][]>();
+const MAX_WORD_DIFF_TOKENS = 240;
 
 export function cachedWordDiffSpans(lineText: string, pairText: string): [number, number][] {
+  if (!lineText || !pairText || lineText === pairText) return [];
   const key = `${lineText}\0${pairText}`;
   const cached = wordDiffCache.get(key);
   if (cached) {
@@ -265,6 +269,13 @@ export function cachedWordDiffSpans(lineText: string, pairText: string): [number
   }
   const tokens = tokenizeLine(lineText);
   const pairTokens = tokenizeLine(pairText);
+  if (tokens.length > MAX_WORD_DIFF_TOKENS || pairTokens.length > MAX_WORD_DIFF_TOKENS) {
+    if (wordDiffCache.size >= 512) {
+      wordDiffCache.delete(wordDiffCache.keys().next().value!);
+    }
+    wordDiffCache.set(key, []);
+    return [];
+  }
   const offsets = new Int32Array(tokens.length + 1);
   for (let t = 0; t < tokens.length; t++) {
     offsets[t + 1] = offsets[t] + tokens[t].length;

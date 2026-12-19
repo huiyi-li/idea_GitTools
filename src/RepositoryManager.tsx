@@ -106,6 +106,22 @@ export function RepositoryManager({
   }, [previewShelfFile]);
 
   const loadGeneration = useRef(0);
+  const actionGate = useRef(false);
+
+  async function runExclusive(job: () => Promise<void>) {
+    if (actionGate.current || busy) return;
+    actionGate.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await job();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      actionGate.current = false;
+      setBusy(false);
+    }
+  }
 
   async function load() {
     const generation = ++loadGeneration.current;
@@ -178,7 +194,8 @@ export function RepositoryManager({
     };
   }, [root, tab, selected, selectedStashHash, data?.status.stashes]);
   async function mutate(command: string, request: unknown) {
-    if (busy) return;
+    if (actionGate.current || busy) return;
+    actionGate.current = true;
     setBusy(true);
     setError('');
     try {
@@ -193,6 +210,7 @@ export function RepositoryManager({
       await load().catch((error) => setError(String(error)));
       const action = (request as { action?: string })?.action;
       await onChanged(command === 'restore_stash_branch' || command === 'edit_stash' && (action === 'apply' || action === 'pop')).catch((error) => setError(String(error)));
+      actionGate.current = false;
       setBusy(false);
     }
   }
@@ -314,9 +332,25 @@ export function RepositoryManager({
               value={name}
               disabled={busy}
               onInput={(event) => setName(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (
+                  event.key === 'Enter' &&
+                  !event.isComposing &&
+                  !busy &&
+                  branch &&
+                  name.trim() &&
+                  name.trim() !== branch.name
+                ) {
+                  event.preventDefault();
+                  refAction('branch-rename');
+                }
+              }}
             />
           </label>
-          <button disabled={busy || !branch || !name} onClick={() => refAction('branch-rename')}>
+          <button
+            disabled={busy || !branch || !name.trim() || name.trim() === branch.name}
+            onClick={() => refAction('branch-rename')}
+          >
             重命名分支
           </button>
           <label>
@@ -410,6 +444,9 @@ export function RepositoryManager({
               ))}
             </select>
           </label>
+          {data && !data.tags.length && (
+            <p class="muted">当前仓库暂无标签，可在下方填写新标签名称与目标提交进行创建。</p>
+          )}
           <label>
             新标签名称
             <input
@@ -417,6 +454,18 @@ export function RepositoryManager({
               value={name}
               disabled={busy}
               onInput={(event) => setName(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (
+                  event.key === 'Enter' &&
+                  !event.isComposing &&
+                  !busy &&
+                  name.trim() &&
+                  revision.trim()
+                ) {
+                  event.preventDefault();
+                  refAction('tag-create');
+                }
+              }}
             />
           </label>
           <label>
@@ -426,6 +475,18 @@ export function RepositoryManager({
               value={revision}
               disabled={busy}
               onInput={(event) => setRevision(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (
+                  event.key === 'Enter' &&
+                  !event.isComposing &&
+                  !busy &&
+                  name.trim() &&
+                  revision.trim()
+                ) {
+                  event.preventDefault();
+                  refAction('tag-create');
+                }
+              }}
             />
           </label>
           <label>
@@ -569,6 +630,13 @@ export function RepositoryManager({
               导入 Patch 到 Shelf…
             </button>
           </div>
+          {data && !visibleShelves.length && (
+            <p class="muted">
+              {showDeletedShelves
+                ? 'Shelf 回收站为空。'
+                : '当前没有活动 Shelf，可在下方将工作区修改保存为独立 Patch Shelf，或导入外部 Patch。'}
+            </p>
+          )}
           {visibleShelves.length > 0 && (
             <div class="shelf-card-list" aria-label="Shelf 快捷列表">
               {visibleShelves.map((item) => (
@@ -679,25 +747,17 @@ export function RepositoryManager({
                   type="button"
                   disabled={busy}
                   onClick={() =>
-                    void (async () => {
-                      setBusy(true);
-                      setError('');
-                      try {
-                        const res = await call<{ conflicts: boolean }>('shelf_apply', {
-                          root,
-                          id: selectedShelf.id,
-                          paths: selectedShelfPaths,
-                          removeApplied: removeAppliedShelf,
-                        });
-                        setSelectedShelfPaths([]);
-                        await load();
-                        await onChanged(res?.conflicts);
-                      } catch (e) {
-                        setError(String(e));
-                      } finally {
-                        setBusy(false);
-                      }
-                    })()
+                    void runExclusive(async () => {
+                      const res = await call<{ conflicts: boolean }>('shelf_apply', {
+                        root,
+                        id: selectedShelf.id,
+                        paths: selectedShelfPaths,
+                        removeApplied: removeAppliedShelf,
+                      });
+                      setSelectedShelfPaths([]);
+                      await load();
+                      await onChanged(res?.conflicts);
+                    })
                   }
                 >
                   {selectedShelfPaths.length
@@ -709,18 +769,10 @@ export function RepositoryManager({
                     type="button"
                     disabled={busy}
                     onClick={() =>
-                      void (async () => {
-                        setBusy(true);
-                        setError('');
-                        try {
-                          await call('shelf_restore', { root, id: selectedShelf.id });
-                          await load();
-                        } catch (e) {
-                          setError(String(e));
-                        } finally {
-                          setBusy(false);
-                        }
-                      })()
+                      void runExclusive(async () => {
+                        await call('shelf_restore', { root, id: selectedShelf.id });
+                        await load();
+                      })
                     }
                   >
                     还原到活动列表
@@ -760,24 +812,16 @@ export function RepositoryManager({
                   type="button"
                   disabled={busy}
                   onClick={() =>
-                    void (async () => {
-                      setBusy(true);
-                      setError('');
-                      try {
-                        await call('shelf_delete', {
-                          root,
-                          id: selectedShelf.id,
-                          permanent: selectedShelf.deleted,
-                        });
-                        setSelectedShelfId('');
-                        setPreviewShelfFile(null);
-                        await load();
-                      } catch (e) {
-                        setError(String(e));
-                      } finally {
-                        setBusy(false);
-                      }
-                    })()
+                    void runExclusive(async () => {
+                      await call('shelf_delete', {
+                        root,
+                        id: selectedShelf.id,
+                        permanent: selectedShelf.deleted,
+                      });
+                      setSelectedShelfId('');
+                      setPreviewShelfFile(null);
+                      await load();
+                    })
                   }
                 >
                   {selectedShelf.deleted ? '彻底删除' : '移入回收站'}
@@ -790,27 +834,38 @@ export function RepositoryManager({
                   disabled={busy}
                   placeholder="修改 Shelf 名称"
                   onInput={(event) => setShelfRenameText(event.currentTarget.value)}
-                />
-                <button
-                  type="button"
-                  disabled={busy || !shelfRenameText.trim() || shelfRenameText.trim() === selectedShelf.name}
-                  onClick={() =>
-                    void (async () => {
-                      setBusy(true);
-                      setError('');
-                      try {
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === 'Enter' &&
+                      !event.isComposing &&
+                      !busy &&
+                      shelfRenameText.trim() &&
+                      shelfRenameText.trim() !== selectedShelf.name
+                    ) {
+                      event.preventDefault();
+                      void runExclusive(async () => {
                         await call('shelf_rename', {
                           root,
                           id: selectedShelf.id,
                           name: shelfRenameText.trim(),
                         });
                         await load();
-                      } catch (e) {
-                        setError(String(e));
-                      } finally {
-                        setBusy(false);
-                      }
-                    })()
+                      });
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={busy || !shelfRenameText.trim() || shelfRenameText.trim() === selectedShelf.name}
+                  onClick={() =>
+                    void runExclusive(async () => {
+                      await call('shelf_rename', {
+                        root,
+                        id: selectedShelf.id,
+                        name: shelfRenameText.trim(),
+                      });
+                      await load();
+                    })
                   }
                 >
                   重命名 Shelf
@@ -836,6 +891,29 @@ export function RepositoryManager({
               disabled={busy}
               placeholder="Work in progress"
               onInput={(event) => setMessage(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (
+                  event.key === 'Enter' &&
+                  !event.isComposing &&
+                  !busy &&
+                  data?.status.changes.length &&
+                  !data.status.changes.some((c) => c.conflict)
+                ) {
+                  event.preventDefault();
+                  void runExclusive(async () => {
+                    await call('shelf_save', {
+                      root,
+                      name: message.trim() || 'Work in progress',
+                      paths,
+                      rollback: shelfRollback,
+                    });
+                    setPaths([]);
+                    setMessage('');
+                    await load();
+                    await onChanged();
+                  });
+                }
+              }}
             />
           </label>
           <p>勾选文件后只将所选文件存入 Shelf，留空保存全部更改。</p>
@@ -864,26 +942,18 @@ export function RepositoryManager({
             type="button"
             disabled={busy || !data?.status.changes.length || data.status.changes.some((c) => c.conflict)}
             onClick={() =>
-              void (async () => {
-                setBusy(true);
-                setError('');
-                try {
-                  await call('shelf_save', {
-                    root,
-                    name: message.trim() || 'Work in progress',
-                    paths,
-                    rollback: shelfRollback,
-                  });
-                  setPaths([]);
-                  setMessage('');
-                  await load();
-                  await onChanged();
-                } catch (e) {
-                  setError(String(e));
-                } finally {
-                  setBusy(false);
-                }
-              })()
+              void runExclusive(async () => {
+                await call('shelf_save', {
+                  root,
+                  name: message.trim() || 'Work in progress',
+                  paths,
+                  rollback: shelfRollback,
+                });
+                setPaths([]);
+                setMessage('');
+                await load();
+                await onChanged();
+              })
             }
           >
             保存 Shelf
@@ -892,6 +962,9 @@ export function RepositoryManager({
       )}
       {stashTab && (
         <div class="transport-form">
+          {data && !visibleStashes.length && (
+            <p class="muted">当前仓库暂无 Git Stash 储藏记录。</p>
+          )}
           <label>
               Stash
             <select
@@ -969,7 +1042,16 @@ export function RepositoryManager({
               />
             </div></>
           )}
-          <label>从储藏基准恢复到新分支<input aria-label="储藏恢复分支名称" value={stashBranchName} disabled={busy} onInput={event => setStashBranchName(event.currentTarget.value)} /></label>
+          <label>从储藏基准恢复到新分支<input aria-label="储藏恢复分支名称" value={stashBranchName} disabled={busy} onInput={event => setStashBranchName(event.currentTarget.value)} onKeyDown={event => {
+            if (event.key === 'Enter' && !event.isComposing && !busy && stash && stashBranchName.trim()) {
+              event.preventDefault();
+              void mutate('restore_stash_branch', {
+                hash: stash.hash, reference: stash.reference, name: stashBranchName.trim(),
+                expectedHead: data!.status.repository.head, expectedBranch: data!.status.repository.branch,
+                expectedStashes: data!.status.stashes,
+              });
+            }
+          }} /></label>
           <button disabled={busy || !stash || !stashBranchName.trim()} onClick={() => void mutate('restore_stash_branch', {
             hash: stash!.hash, reference: stash!.reference, name: stashBranchName.trim(),
             expectedHead: data!.status.repository.head, expectedBranch: data!.status.repository.branch,
@@ -983,9 +1065,23 @@ export function RepositoryManager({
           <label>
             说明
             <input
+              aria-label="新 Stash 说明"
               value={message}
               disabled={busy}
               onInput={(event) => setMessage(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (
+                  event.key === 'Enter' &&
+                  !event.isComposing &&
+                  !busy &&
+                  data?.status.changes.length &&
+                  !invalidUntrackedSelection &&
+                  !data.status.changes.some((change) => change.conflict)
+                ) {
+                  event.preventDefault();
+                  stashAction('save');
+                }
+              }}
             />
           </label>
           <label>

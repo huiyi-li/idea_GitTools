@@ -34,8 +34,10 @@ body.ij-dark {
   --fg-disabled: #5a5d63;
   --fg-link: #548af7;
   --fg-error: #db5c5c;
+  --fg-danger: #db5c5c;
   --fg-warning: #d6ae58;
   --fg-success: #57965c;
+  --fg-added: #73bd79;
   --accent: #3574f0;        /* Blue6 */
   --accent-fg: #ffffff;
   --focus: #3574f0;
@@ -96,8 +98,10 @@ body.ij-light {
   --fg-disabled: #a8adbd;
   --fg-link: #2e55a3;
   --fg-error: #db3b4b;
+  --fg-danger: #db3b4b;
   --fg-warning: #a46704;
   --fg-success: #208a3c;
+  --fg-added: #208a3c;
   --accent: #3574f0;
   --accent-fg: #ffffff;
   --focus: #3574f0;

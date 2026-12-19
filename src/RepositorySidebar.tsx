@@ -6,6 +6,30 @@ import { ActionMenu, Icon, ToolButton } from './ui/controls';
 
 export type BranchAction = 'compare' | 'merge' | 'merge-ff-only' | 'merge-no-ff' | 'merge-squash' | 'rebase';
 
+const REMOTE_BRANCH_CAP = 120;
+
+function groupBranchesByPrefix(items: Branch[]) {
+  const grouped: [string, Branch[]][] = [];
+  const byPrefix = new Map<string, Branch[]>();
+  const topLevel: Branch[] = [];
+  for (const item of items) {
+    const slash = item.name.indexOf('/');
+    if (slash > 0) {
+      const prefix = item.name.slice(0, slash);
+      let list = byPrefix.get(prefix);
+      if (!list) {
+        list = [];
+        byPrefix.set(prefix, list);
+        grouped.push([prefix, list]);
+      }
+      list.push(item);
+    } else {
+      topLevel.push(item);
+    }
+  }
+  return { grouped, topLevel };
+}
+
 export const RepositorySidebar = memo(function RepositorySidebar({
   status,
   branch,
@@ -54,6 +78,7 @@ export const RepositorySidebar = memo(function RepositorySidebar({
   onEdit: (branch: Branch, action: 'rename' | 'delete') => void;
 }) {
   const [search, setSearch] = useState('');
+  const [showAllRemotes, setShowAllRemotes] = useState(false);
   const [groupByDir, setGroupByDir] = useSetting('groupBranchesByDir');
   const [context, setContext] = useState<{ branch: string; point: { x: number; y: number } }>();
   const [stashContext, setStashContext] = useState<{ reference: string; point: { x: number; y: number } }>();
@@ -62,6 +87,11 @@ export const RepositorySidebar = memo(function RepositorySidebar({
   const [favorites, setFavorites] = useState<string[]>(() => readSaved<string[]>(`branch.favorites.${status.repository.root}`, []));
   useEffect(() => {
     setFavorites(readSaved<string[]>(`branch.favorites.${status.repository.root}`, []));
+    setShowAllRemotes(false);
+    setContext(undefined);
+    setStashContext(undefined);
+    setTagContext(undefined);
+    setRemoteContext(undefined);
   }, [status.repository.root]);
   function toggleGroupByDir() {
     setGroupByDir(!groupByDir);
@@ -181,29 +211,30 @@ export const RepositorySidebar = memo(function RepositorySidebar({
     );
   }
 
-  function renderBranchList(items: Branch[]) {
-    if (!groupByDir) return items.map((item) => renderBranchRow(item));
-    const grouped = new Map<string, Branch[]>();
-    const topLevel: Branch[] = [];
-    for (const item of items) {
-      const slash = item.name.indexOf('/');
-      if (slash > 0) {
-        const prefix = item.name.slice(0, slash);
-        let list = grouped.get(prefix);
-        if (!list) {
-          list = [];
-          grouped.set(prefix, list);
-        }
-        list.push(item);
-      } else {
-        topLevel.push(item);
-      }
-    }
+  const isRemoteCapped = !search.trim() && !showAllRemotes && remoteBranches.length > REMOTE_BRANCH_CAP;
+  const visibleRemoteBranches = useMemo(
+    () => (isRemoteCapped ? remoteBranches.slice(0, REMOTE_BRANCH_CAP) : remoteBranches),
+    [remoteBranches, isRemoteCapped],
+  );
+  const groupedLocal = useMemo(
+    () => (groupByDir ? groupBranchesByPrefix(localBranches) : null),
+    [groupByDir, localBranches],
+  );
+  const groupedRemote = useMemo(
+    () => (groupByDir ? groupBranchesByPrefix(visibleRemoteBranches) : null),
+    [groupByDir, visibleRemoteBranches],
+  );
+
+  function renderBranchList(
+    items: Branch[],
+    groupedData: ReturnType<typeof groupBranchesByPrefix> | null,
+  ) {
+    if (!groupByDir || !groupedData) return items.map((item) => renderBranchRow(item));
     return (
       <>
-        {[...grouped.entries()].map(([prefix, list]) => (
+        {groupedData.grouped.map(([prefix, list]) => (
           <details class="tree-group branch-dir-group" open key={`dir-${prefix}`}>
-            <summary>
+            <summary title={prefix}>
               <Icon name="general/chevronRight" class="tree-chevron" />
               <Icon name="nodes/folder" />
               <span class="ellipsis">{prefix}</span>
@@ -212,7 +243,7 @@ export const RepositorySidebar = memo(function RepositorySidebar({
             {list.map((item) => renderBranchRow(item, item.name.slice(prefix.length + 1)))}
           </details>
         ))}
-        {topLevel.map((item) => renderBranchRow(item))}
+        {groupedData.topLevel.map((item) => renderBranchRow(item))}
       </>
     );
   }
@@ -240,48 +271,94 @@ export const RepositorySidebar = memo(function RepositorySidebar({
                 placeholder="搜索分支"
                 value={search}
                 onInput={(event) => setSearch(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape' && search) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setSearch('');
+                  }
+                }}
               />
+              {search && (
+                <ToolButton
+                  icon="general/close"
+                  label="清空分支搜索"
+                  class="search-clear-btn"
+                  onClick={() => setSearch('')}
+                />
+              )}
             </label>
           </div>
           <div class="sidebar-scroll">
             <button class={`branch-item ${!branch ? 'active' : ''}`} onClick={() => onFilter('')}>
               <Icon name="toolwindows/vcs" />
-              <span>所有分支</span>
+              <span class="ellipsis">所有分支</span>
             </button>
             <button
               class={`branch-item ${branch === 'HEAD' ? 'active' : ''}`}
               onClick={() => onFilter('HEAD')}
             >
               <Icon name="dvcs/branchLabel" />
-              <span>HEAD</span>
+              <span class="ellipsis">HEAD</span>
               <span class="tree-hint">当前分支</span>
             </button>
-            {!!favoriteBranches.length && <details class="tree-group" open>
-              <summary><Icon name="general/chevronRight" class="tree-chevron" /><Icon name="general/star" />收藏分支<span class="tree-hint">{favoriteBranches.length}</span></summary>
-              {favoriteBranches.map((item) => (
-                <button class={`branch-item ${branch === item.full ? 'active' : ''}`} key={`favorite-${item.full}`} onClick={() => onFilter(item.full)}>
-                  <Icon name={item.current ? 'general/greenCheckmark' : 'dvcs/branchLabel'} /><span class="ellipsis">{item.name}</span>
-                </button>
-              ))}
-            </details>}
+            {!!favoriteBranches.length && (
+              <details class="tree-group" open>
+                <summary>
+                  <Icon name="general/chevronRight" class="tree-chevron" />
+                  <Icon name="general/star" />
+                  <span class="ellipsis">收藏分支</span>
+                  <span class="tree-hint">{favoriteBranches.length}</span>
+                </summary>
+                {favoriteBranches.map((item) => (
+                  <button
+                    class={`branch-item ${item.current ? 'is-current-fav' : ''} ${branch === item.full ? 'active' : ''}`}
+                    key={`favorite-${item.full}`}
+                    title={`${item.name}${item.upstream ? ` → ${item.upstream}` : ''}\n单击筛选日志，双击签出`}
+                    onClick={() => onFilter(item.full)}
+                    onDblClick={() => {
+                      if (!busy && !item.current) onCheckout(item.full);
+                    }}
+                  >
+                    <Icon name={item.current ? 'general/greenCheckmark' : 'dvcs/branchLabel'} />
+                    <span class="ellipsis">{item.name}</span>
+                    {!item.remote && (item.ahead > 0 || item.behind > 0) && (
+                      <span class="branch-tracking" title={`${item.upstream} · 领先 ${item.ahead}，落后 ${item.behind}`}>
+                        {item.ahead > 0 && <span class="branch-ahead">↑{item.ahead}</span>}
+                        {item.behind > 0 && <span class="branch-behind">↓{item.behind}</span>}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </details>
+            )}
             {([
-              [false, localBranches],
-              [true, remoteBranches],
-            ] as const).map(([remote, list]) => (
+              [false, localBranches, localBranches, groupedLocal],
+              [true, remoteBranches, visibleRemoteBranches, groupedRemote],
+            ] as const).map(([remote, fullList, visibleList, groupedData]) => (
               <details class="tree-group" open key={String(remote)}>
                 <summary>
                   <Icon name="general/chevronRight" class="tree-chevron" />
                   <Icon name="nodes/folder" />
-                  {remote ? '远程' : '本地'}
-                  <span class="tree-hint">{list.length}</span>
+                  <span class="ellipsis">{remote ? '远程' : '本地'}</span>
+                  <span class="tree-hint">{fullList.length}</span>
                 </summary>
-                {renderBranchList(list)}
+                {renderBranchList(visibleList, groupedData)}
+                {remote && isRemoteCapped && (
+                  <button
+                    type="button"
+                    class="branch-item sidebar-more-btn"
+                    onClick={() => setShowAllRemotes(true)}
+                  >
+                    <span class="ellipsis">展开全部 {remoteBranches.length} 个远程分支…</span>
+                  </button>
+                )}
               </details>
             ))}
             {!branches.length && search && <div class="sidebar-hint">没有匹配的分支</div>}
             <div class="panel-heading sidebar-section">
               <Icon name="vcsimpl/stash" />
-              <span>Stash</span>
+              <span class="ellipsis">Stash</span>
               <span class="tree-hint">{status.stashes.length}</span>
               <span class="spacer" />
               <button disabled={busy} onClick={() => onManageStash()}>管理储藏</button>
@@ -301,38 +378,55 @@ export const RepositorySidebar = memo(function RepositorySidebar({
               <div
                 class={`stash-item ${selectedStashHash === stash.hash ? 'active' : ''}`}
                 key={`${stash.reference}-${stash.hash}-${stash.message}`}
-                onContextMenu={event => { event.preventDefault(); if (!busy) setStashContext({ reference: stash.reference, point: { x: event.clientX, y: event.clientY } }); }}>
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  if (!busy) setStashContext({ reference: stash.reference, point: { x: event.clientX, y: event.clientY } });
+                }}
+              >
                 <Icon name="vcsimpl/stash" />
                 <button
-                  class="ellipsis"
+                  class="stash-label ellipsis"
                   title={`${stash.reference} · ${stash.message}\n单击预览储藏文件与差异`}
                   disabled={busy}
                   onClick={() => (onPreviewStash ? onPreviewStash(stash) : onManageStash(stash))}
+                  onKeyDown={(event) => {
+                    if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && !busy) {
+                      event.preventDefault();
+                      const bounds = event.currentTarget.getBoundingClientRect();
+                      setStashContext({ reference: stash.reference, point: { x: bounds.left + 20, y: bounds.bottom } });
+                    }
+                  }}
                 >
                   {stash.reference} · {stash.message}
                 </button>
-                <ToolButton
-                  icon="vcs/update"
-                  label={`应用并保留 ${stash.message}`}
-                  disabled={busy}
-                  onClick={() => onApplyStash(stash)}
-                />
-                <ActionMenu label={`储藏操作 ${stash.reference}`} disabled={busy} contextPoint={stashContext?.reference === stash.reference ? stashContext.point : undefined}>
-                  {() => (
-                    <>
-                      <div class="menu-caption">{stash.reference} · {stash.message}</div>
-                      <button onClick={() => onApplyStash(stash, true)}>弹出储藏</button>
-                      <button onClick={() => onApplyStash(stash)}>应用并保留储藏</button>
-                      <button onClick={() => onManageStash(stash)}>取消储藏／恢复到新分支…</button>
-                      <button onClick={() => onManageStash(stash)}>显示储藏差异／与本地比较…</button>
-                      <hr />
-                      {onDropStash && (
-                        <button class="menu-item-danger" onClick={() => onDropStash(stash)}>直接删除此储藏</button>
-                      )}
-                      <button class="menu-item-danger" onClick={() => onManageStash(stash)}>删除／清空储藏…</button>
-                    </>
-                  )}
-                </ActionMenu>
+                <div class="stash-actions">
+                  <ToolButton
+                    icon="vcs/update"
+                    label={`应用并保留 ${stash.message}`}
+                    disabled={busy}
+                    onClick={() => onApplyStash(stash)}
+                  />
+                  <ActionMenu
+                    label={`储藏操作 ${stash.reference}`}
+                    disabled={busy}
+                    contextPoint={stashContext?.reference === stash.reference ? stashContext.point : undefined}
+                  >
+                    {() => (
+                      <>
+                        <div class="menu-caption">{stash.reference} · {stash.message}</div>
+                        <button onClick={() => onApplyStash(stash, true)}>弹出储藏</button>
+                        <button onClick={() => onApplyStash(stash)}>应用并保留储藏</button>
+                        <button onClick={() => onManageStash(stash)}>取消储藏／恢复到新分支…</button>
+                        <button onClick={() => onManageStash(stash)}>显示储藏差异／与本地比较…</button>
+                        <hr />
+                        {onDropStash && (
+                          <button class="menu-item-danger" onClick={() => onDropStash(stash)}>直接删除此储藏</button>
+                        )}
+                        <button class="menu-item-danger" onClick={() => onManageStash(stash)}>删除／清空储藏…</button>
+                      </>
+                    )}
+                  </ActionMenu>
+                </div>
               </div>
             ))}
             {!status.stashes.length && <div class="sidebar-hint">暂无 Stash</div>}
@@ -341,14 +435,14 @@ export const RepositorySidebar = memo(function RepositorySidebar({
                 <summary>
                   <Icon name="general/chevronRight" class="tree-chevron" />
                   <Icon name="dvcs/branchLabel" />
-                  标签 (Tags)
+                  <span class="ellipsis">标签 (Tags)</span>
                   <span class="tree-hint">{status.tags.length}</span>
                 </summary>
                 {status.tags.slice(0, 60).map((tag) => {
                   const fullRef = `refs/tags/${tag.name}`;
                   return (
                     <div
-                      class="branch-line"
+                      class="branch-line is-single-action"
                       key={tag.name}
                       onContextMenu={(event) => {
                         event.preventDefault();
@@ -359,6 +453,13 @@ export const RepositorySidebar = memo(function RepositorySidebar({
                         class={`branch-item ${branch === fullRef ? 'active' : ''}`}
                         title={`${tag.name} · ${tag.hash.slice(0, 8)}${tag.subject ? `\n${tag.subject}` : ''}\n单击筛选日志，双击签出`}
                         onClick={() => onFilter(fullRef)}
+                        onKeyDown={(event) => {
+                          if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && !busy) {
+                            event.preventDefault();
+                            const bounds = event.currentTarget.getBoundingClientRect();
+                            setTagContext({ name: tag.name, point: { x: bounds.left + 20, y: bounds.bottom } });
+                          }
+                        }}
                         onDblClick={() => { if (!busy) onCheckout(fullRef); }}
                       >
                         <Icon name="dvcs/branchLabel" />
@@ -390,8 +491,8 @@ export const RepositorySidebar = memo(function RepositorySidebar({
                   );
                 })}
                 {status.tags.length > 60 && onManageTags && (
-                  <button class="branch-item" onClick={onManageTags}>
-                    查看全部 {status.tags.length} 个标签…
+                  <button class="branch-item sidebar-more-btn" onClick={onManageTags}>
+                    <span class="ellipsis">查看全部 {status.tags.length} 个标签…</span>
                   </button>
                 )}
               </details>
@@ -401,12 +502,12 @@ export const RepositorySidebar = memo(function RepositorySidebar({
                 <summary>
                   <Icon name="general/chevronRight" class="tree-chevron" />
                   <Icon name="vcs/cloud" />
-                  远程 (Remotes)
+                  <span class="ellipsis">远程 (Remotes)</span>
                   <span class="tree-hint">{status.remotes.length}</span>
                 </summary>
                 {status.remotes.map((remote) => (
                   <div
-                    class="branch-line"
+                    class="branch-line is-single-action"
                     key={remote.name}
                     onContextMenu={(event) => {
                       event.preventDefault();
@@ -414,14 +515,21 @@ export const RepositorySidebar = memo(function RepositorySidebar({
                     }}
                   >
                     <button
-                      class="branch-item"
+                      class="branch-item remote-branch-item"
                       title={`${remote.name}\n${remote.url}`}
                       disabled={busy}
                       onClick={() => onManageRemotes?.()}
+                      onKeyDown={(event) => {
+                        if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && !busy) {
+                          event.preventDefault();
+                          const bounds = event.currentTarget.getBoundingClientRect();
+                          setRemoteContext({ name: remote.name, point: { x: bounds.left + 20, y: bounds.bottom } });
+                        }
+                      }}
                     >
                       <Icon name="vcs/cloud" />
-                      <span class="ellipsis">{remote.name}</span>
-                      <span class="tree-hint ellipsis" style={{ maxWidth: '100px' }}>{remote.url}</span>
+                      <span class="remote-name ellipsis">{remote.name}</span>
+                      <span class="tree-hint remote-url ellipsis">{remote.url}</span>
                     </button>
                     <div class="branch-actions">
                       <ActionMenu
@@ -448,7 +556,7 @@ export const RepositorySidebar = memo(function RepositorySidebar({
               <details class="tree-group recent-repositories">
                 <summary>
                   <Icon name="general/chevronRight" class="tree-chevron" />
-                  最近仓库
+                  <span class="ellipsis">最近仓库</span>
                 </summary>
                 {recent.map((path) => (
                   <button
